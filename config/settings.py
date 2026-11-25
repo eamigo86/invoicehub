@@ -35,6 +35,15 @@ CELERY_BROKER_URL: str = env("CELERY_BROKER_URL", default="redis://localhost:639
 # proposal waits in the review queue until a deployment opts in.
 RECONCILIATION_AUTO_APPLY: bool = env.bool("RECONCILIATION_AUTO_APPLY", default=False)
 
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        # A different Redis database than the Celery broker.
+        "LOCATION": env("CACHE_URL", default="redis://localhost:6390/1"),
+    }
+}
+GRAPHQL_RATE_LIMIT_PER_MINUTE: int = env.int("GRAPHQL_RATE_LIMIT_PER_MINUTE", default=600)
+
 MAILERS = build_mailers(env("EMAIL_URL", default="consolemail://"))
 DEFAULT_FROM_EMAIL: str = env("DEFAULT_FROM_EMAIL", default="InvoiceHub <no-reply@localhost>")
 

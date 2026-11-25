@@ -186,3 +186,17 @@ def auto_apply(settings: Any) -> None:
         settings: The pytest-django settings fixture.
     """
     settings.RECONCILIATION_AUTO_APPLY = True
+
+
+@pytest.fixture(autouse=True)
+def clean_cache() -> Generator[None]:
+    """Empty the Django cache around each test, so rate limit counters never leak.
+
+    Yields:
+        Nothing; the cache is cleared before and after the test.
+    """
+    from django.core.cache import cache
+
+    cache.clear()
+    yield
+    cache.clear()
