@@ -20,7 +20,8 @@ from typing import Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import BigIntegerField, Count, F, OuterRef, QuerySet, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from billing.calculations import LineInput, TaxRateInput, invoice_totals
@@ -70,6 +71,88 @@ def list_invoices(principal: Principal | None) -> QuerySet[Invoice]:
     """
     require_permission(principal, Permission.INVOICES_READ)
     return Invoice.objects.all()
+
+
+@dataclass(frozen=True)
+class CurrencyTotal:
+    """A number of invoices and the amount they add up to, in one currency.
+
+    Attributes:
+        currency: Currency code of the amount.
+        count: Number of invoices.
+        amount: Amount still owed on them, in cents.
+    """
+
+    currency: str
+    count: int
+    amount: int
+
+
+@dataclass(frozen=True)
+class InvoiceSummary:
+    """The open and overdue invoices of the current tenant, kept apart per currency.
+
+    Attributes:
+        open: Totals of the invoices that can still be paid and have a balance due.
+        overdue: Totals of the open invoices whose due date is before today.
+    """
+
+    open: list[CurrencyTotal]
+    overdue: list[CurrencyTotal]
+
+
+def invoice_summary(principal: Principal | None) -> InvoiceSummary:
+    """Count the open and overdue invoices of the current tenant and add up what is owed.
+
+    An invoice is open when it is an invoice in a payable status with a balance due, that is
+    its total minus issued credit notes minus payments is above zero. It is overdue when it is
+    open and its due date is before today in the timezone of the tenant. Amounts in different
+    currencies are never added together.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        The totals per currency, ordered by currency code.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    tenant = Tenant.objects.get(pk=require_current_tenant_id())
+    today = _local_date(tenant, timezone.now())
+    credited = (
+        Invoice.objects.filter(original=OuterRef("pk"))
+        .exclude(status=Invoice.Status.DRAFT)
+        .order_by()
+        .values("original")
+        .annotate(sum=Sum("total"))
+        .values("sum")
+    )
+    allocated = (
+        PaymentAllocation.objects.filter(invoice=OuterRef("pk"))
+        .order_by()
+        .values("invoice")
+        .annotate(sum=Sum("amount"))
+        .values("sum")
+    )
+    owed = (
+        Invoice.objects.filter(kind=Invoice.Kind.INVOICE, status__in=Invoice.PAYABLE_STATUSES)
+        .annotate(
+            due=F("total")
+            - Coalesce(Subquery(credited, output_field=BigIntegerField()), 0)
+            - Coalesce(Subquery(allocated, output_field=BigIntegerField()), 0)
+        )
+        .filter(due__gt=0)
+    )
+
+    def totals(rows: QuerySet[Invoice]) -> list[CurrencyTotal]:
+        grouped = (
+            rows.order_by()
+            .values("currency")
+            .annotate(count=Count("pk"), amount=Sum("due"))
+            .order_by("currency")
+        )
+        return [CurrencyTotal(r["currency"], r["count"], r["amount"]) for r in grouped]
+
+    return InvoiceSummary(totals(owed), totals(owed.filter(due_date__lt=today)))
 
 
 def list_customers(principal: Principal | None) -> QuerySet[Customer]:
