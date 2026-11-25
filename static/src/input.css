@@ -1,1 +1,6 @@
 @import "tailwindcss";
+
+/* Paths are relative to this file. Only the tenant UI uses Tailwind utilities; the allauth and
+   tenancy pages use Unfold's own stylesheet. Add a path here with each new templates directory. */
+@source "../../templates";
+@source "../../web/templates";

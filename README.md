@@ -90,7 +90,15 @@ verification email lands in Mailpit at http://localhost:8025.
 
 The admin login goes through the same sign-in page. A user with a single company gets it selected
 on login; otherwise `/tenants/` lists the user's companies, switches between them and creates a new
-one. Tenant models stay hidden in the admin until a company is active.
+one. Tenant models stay hidden in the admin until a company is active. After signing in or choosing
+a company you land on the dashboard at `/`.
+
+### Styles
+
+The UI uses Tailwind through its standalone CLI, with no Node. The Docker build compiles the CSS
+into `/opt/invoicehub-static`, outside `/app` so the Compose bind mount does not hide it, and Django
+serves it from there. Running on the host without Docker, build it yourself with
+`tailwindcss -i static/src/input.css -o static/css/app.css` (the file is git-ignored).
 
 ### Ports
 

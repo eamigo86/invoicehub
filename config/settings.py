@@ -132,7 +132,11 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
-STATICFILES_DIRS = [BASE_DIR / "static"]
+# The Docker image builds the Tailwind CSS into this directory, outside /app so that the Compose
+# bind mount of the repository does not hide it. It exists only inside the image; local runs
+# without Docker skip it and use a static/css/app.css built by hand.
+BUILT_STATIC_DIR = Path(env("BUILT_STATIC_DIR", default="/opt/invoicehub-static"))
+STATICFILES_DIRS = [BASE_DIR / "static", *([BUILT_STATIC_DIR] if BUILT_STATIC_DIR.is_dir() else [])]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 # Uploaded and generated files (invoice PDFs). Local disk for now; GCS comes with the infra slice.
