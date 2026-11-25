@@ -18,6 +18,7 @@ from tenancy.models import Membership, Tenant
 pytestmark = pytest.mark.django_db
 
 PAGE = "/tenants/"
+DASHBOARD = "/"
 PASSWORD = "S3cure-passw0rd!"
 MARKER = 'data-allauth-layout="unfold"'
 
@@ -163,8 +164,8 @@ def test_the_context_gate_admits_the_tenancy_views_and_nothing_else() -> None:
     assert allauth_unfold_context(admin_request) == {}
 
 
-def test_switching_stores_the_tenant_and_returns_to_the_page(client: Client) -> None:
-    """A POST selects the tenant and redirects back to the page.
+def test_switching_stores_the_tenant_and_lands_on_the_dashboard(client: Client) -> None:
+    """A POST selects the tenant and redirects to the dashboard.
 
     Args:
         client: Django test client fixture.
@@ -174,7 +175,7 @@ def test_switching_stores_the_tenant_and_returns_to_the_page(client: Client) -> 
     client.force_login(user)
     response = client.post(select_url(acme))
     assert response.status_code == 302
-    assert response.headers.get("Location") == PAGE
+    assert response.headers.get("Location") == DASHBOARD
     assert client.session["tenant_id"] == str(acme.pk)
 
 
@@ -207,9 +208,9 @@ def test_switching_without_a_csrf_token_is_rejected() -> None:
     ("target", "expected"),
     [
         ("/admin/", "/admin/"),
-        ("https://evil.example/", PAGE),
-        ("//evil.example/", PAGE),
-        ("javascript:alert(1)", PAGE),
+        ("https://evil.example/", DASHBOARD),
+        ("//evil.example/", DASHBOARD),
+        ("javascript:alert(1)", DASHBOARD),
     ],
 )
 def test_switching_follows_only_a_safe_next_url(client: Client, target: str, expected: str) -> None:
@@ -250,7 +251,7 @@ def test_creating_a_company_makes_the_user_its_owner(client: Client) -> None:
     client.force_login(user)
     response = client.post(PAGE, {"name": "Initech"})
     assert response.status_code == 302
-    assert response.headers.get("Location") == PAGE
+    assert response.headers.get("Location") == DASHBOARD
     membership = Membership.objects.get(user=user)
     assert (membership.tenant.name, membership.role) == ("Initech", "owner")
 
@@ -296,7 +297,7 @@ def test_an_invalid_company_name_is_rejected_with_an_error(client: Client, name:
 
 
 def test_login_selects_the_only_membership(client: Client) -> None:
-    """Signing in with one membership selects it and lands on the page.
+    """Signing in with one membership selects it and lands on the dashboard.
 
     Args:
         client: Django test client fixture.
@@ -304,13 +305,15 @@ def test_login_selects_the_only_membership(client: Client) -> None:
     user = make_user()
     acme = join(user, "Acme")
     response = client.post("/accounts/login/", {"login": user.email, "password": PASSWORD})
-    assert response.headers.get("Location") == PAGE
+    assert response.headers.get("Location") == DASHBOARD
     assert client.session["tenant_id"] == str(acme.pk)
 
 
 @pytest.mark.parametrize("count", [0, 2])
 def test_login_selects_nothing_with_no_or_several_memberships(client: Client, count: int) -> None:
     """Signing in with zero or several memberships leaves the choice to the user.
+
+    The dashboard sends them on to the picker, which brings them back once they have chosen.
 
     Args:
         client: Django test client fixture.
@@ -319,14 +322,17 @@ def test_login_selects_nothing_with_no_or_several_memberships(client: Client, co
     user = make_user()
     for index in range(count):
         join(user, f"T{index}")
-    response = client.post("/accounts/login/", {"login": user.email, "password": PASSWORD})
-    assert response.headers.get("Location") == PAGE
+    response = client.post(
+        "/accounts/login/", {"login": user.email, "password": PASSWORD}, follow=True
+    )
+    assert response.redirect_chain[0][0] == DASHBOARD
+    assert response.redirect_chain[-1][0] == f"{PAGE}?next={DASHBOARD}"
     assert "tenant_id" not in client.session
 
 
-def test_settings_point_unfold_and_the_login_at_the_page() -> None:
-    """The login redirect, the Return to site link and the dropdown all lead to the page."""
-    assert reverse(settings.LOGIN_REDIRECT_URL) == PAGE
+def test_settings_point_the_login_at_the_dashboard_and_unfold_at_the_page() -> None:
+    """The login lands on the dashboard; Return to site and the dropdown lead to the page."""
+    assert reverse(settings.LOGIN_REDIRECT_URL) == DASHBOARD
     assert settings.UNFOLD["SITE_URL"] == PAGE
     unfold: dict[str, Any] = settings.UNFOLD
     entry = unfold["SITE_DROPDOWN"][0]

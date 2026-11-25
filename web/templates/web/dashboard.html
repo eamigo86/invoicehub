@@ -1,0 +1,42 @@
+{% extends "web/base.html" %}
+{% load money %}
+{% block title %}Dashboard{% endblock title %}
+{% block content %}
+    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Dashboard</h1>
+    <div class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <section aria-labelledby="open-title" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 id="open-title" class="text-sm font-medium text-slate-500">Open invoices</h2>
+            {% for total in invoices.open %}
+                <p class="mt-2 text-2xl font-semibold text-slate-900">{{ total.amount|money:total.currency }}</p>
+                <p class="text-sm text-slate-500">{{ total.count }} invoice{{ total.count|pluralize }} due</p>
+            {% empty %}
+                <p class="mt-2 text-sm text-slate-500">No open invoices</p>
+            {% endfor %}
+        </section>
+        <section aria-labelledby="overdue-title" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 id="overdue-title" class="text-sm font-medium text-slate-500">Overdue invoices</h2>
+            {% for total in invoices.overdue %}
+                <p class="mt-2 text-2xl font-semibold text-red-700">{{ total.amount|money:total.currency }}</p>
+                <p class="text-sm text-slate-500">{{ total.count }} invoice{{ total.count|pluralize }} past due</p>
+            {% empty %}
+                <p class="mt-2 text-sm text-slate-500">Nothing overdue</p>
+            {% endfor %}
+        </section>
+        <section aria-labelledby="review-title" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 id="review-title" class="text-sm font-medium text-slate-500">Waiting for review</h2>
+            <p class="mt-2 text-2xl font-semibold text-slate-900">{{ reconciliation.pending_proposals }}</p>
+            <p class="text-sm text-slate-500">match proposal{{ reconciliation.pending_proposals|pluralize }}</p>
+        </section>
+        <section aria-labelledby="run-title" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 id="run-title" class="text-sm font-medium text-slate-500">Last reconciliation run</h2>
+            {% with run=reconciliation.last_run %}
+                {% if run %}
+                    <p class="mt-2 text-2xl font-semibold text-slate-900">{{ run.get_status_display }}</p>
+                    <p class="text-sm text-slate-500"><time datetime="{{ run.created_at|date:'c' }}">{{ run.created_at|date:"M j, Y H:i" }} UTC</time></p>
+                {% else %}
+                    <p class="mt-2 text-sm text-slate-500">No reconciliation run yet</p>
+                {% endif %}
+            {% endwith %}
+        </section>
+    </div>
+{% endblock content %}

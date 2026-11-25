@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     "reconciliation",
     "assistant",
     "api",
+    "web",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -83,8 +84,7 @@ ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*", "password1*", "password2*"]
 ACCOUNT_EMAIL_VERIFICATION = "mandatory"
 ACCOUNT_UNIQUE_EMAIL = True
-# Interim target until the tenant selection page exists.
-LOGIN_REDIRECT_URL = "tenancy:list"
+LOGIN_REDIRECT_URL = "web:dashboard"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -111,6 +111,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "core.context_processors.allauth_unfold_context",
+                "web.context_processors.active_tenant",
             ],
         },
     },
