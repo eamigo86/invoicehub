@@ -527,7 +527,7 @@ requires-dist = [
     { name = "gunicorn", specifier = ">=27.0.1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "redis", specifier = ">=8.2.0" },
-    { name = "remitmatch", specifier = "==0.1.0a2" },
+    { name = "remitmatch", specifier = "==0.1.0a3" },
     { name = "weasyprint", specifier = ">=70.0" },
 ]
 
@@ -880,15 +880,15 @@ wheels = [
 
 [[package]]
 name = "remitmatch"
-version = "0.1.0a2"
+version = "0.1.0a3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f6/39/c9a0bfb99f9a8b448c6dda3c28668a62b5caf38a0bbbae6bd9ea3eedc3ec/remitmatch-0.1.0a2.tar.gz", hash = "sha256:f36b1822e681c2b7faf8171c4157c83c042e72eeebf06bc435b60674f6fc7d32", size = 83406, upload-time = "2026-11-25T18:24:33.379Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/60/fd/4208a9c9b98582e3e0e7007f41649c1ccf73372554ecbbc275a87ae0cac3/remitmatch-0.1.0a3.tar.gz", hash = "sha256:120ece4347a820e98ca86663ab3f657f14ec32dc42ba295e59394e6629fcda87", size = 115173, upload-time = "2026-11-27T04:41:59.423Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bb/03/5dafc9202ec9255b9eacfb7d026468d537d1f188ed5f1d33fd95bf9759f5/remitmatch-0.1.0a2-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:7f29274e558a452a85571fb6bc3a36b7b65eb65616cb30c94b60d8c77f79d731", size = 3792762, upload-time = "2026-11-25T18:24:24.884Z" },
-    { url = "https://files.pythonhosted.org/packages/3c/ad/ac38bd7d0ee7f87d870645274037ffc7003c685d73437246768ef38de114/remitmatch-0.1.0a2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:99fe66e8c42e2bc33d03883f0e030ad8cc9edf560443d069c2d84488ae503a11", size = 3560039, upload-time = "2026-11-25T18:24:26.588Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/be/7c741de57fb68d09802b00de6f73afb712e208564bf3a055cdfb0904d4fe/remitmatch-0.1.0a2-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2ed68e36f6b5bd35bf95f1983bc0b1c1dd78a622a5ff08ce1732595abd5f4e9c", size = 4099016, upload-time = "2026-11-25T18:24:28.364Z" },
-    { url = "https://files.pythonhosted.org/packages/50/3e/9aec7bcbcbc7303c030d7c4803e507779d6a74778e8de68d0c4a51649e8a/remitmatch-0.1.0a2-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d2c3bb316f60f331f4b817ee7c8b25b3561ee0f4f352cc9574e830b329e06987", size = 4170252, upload-time = "2026-11-25T18:24:30.111Z" },
-    { url = "https://files.pythonhosted.org/packages/7c/30/e9f33c1373fe4e5f6ad74e0750e5f6e55dd28349ea753132e744ace632b1/remitmatch-0.1.0a2-cp310-abi3-win_amd64.whl", hash = "sha256:be591c712ea79cbeed0f979fe8914c89ae620c1ef52bdad2f1ac91cf0670e07c", size = 3647413, upload-time = "2026-11-25T18:24:31.924Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/e2/df97a3763efe6dc54637002ccf0245dac61f23bfb49f64d59f1bcf821b27/remitmatch-0.1.0a3-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:c8b69cebc6b9bb73952c310fcfb56f765a223a028bbfaffd3780b85666617215", size = 3864653, upload-time = "2026-11-27T04:41:50.905Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/fe/4c67df25acb84fc8a79cddf61ef78127c832add1f3b41e122db8757055fa/remitmatch-0.1.0a3-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:187c97afd69c4f41669815f2de49cbbe26b3d090618f290fc759398b2f481f5c", size = 3636527, upload-time = "2026-11-27T04:41:52.497Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/d0/c91f5b914fd73f54b85758b9270256d21087058f9b5e3065da2ab2fc8612/remitmatch-0.1.0a3-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:87ea190533fbadadb53c8ad3046fef5b370a8486582f211c9127f2c5da93146d", size = 4181470, upload-time = "2026-11-27T04:41:54.265Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/1a/ff64dbe56bf65f117c64e4814707ab3f3b9d8507f00a90e32f33d944d3ca/remitmatch-0.1.0a3-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8388eff08f1d983203b763ea602917581dd018ed3616e0695c159d01839a78db", size = 4240023, upload-time = "2026-11-27T04:41:56.455Z" },
+    { url = "https://files.pythonhosted.org/packages/71/cb/e63d953d46631a341126d4a2640c1a4b661d1de98b328eaf6e3c12952941/remitmatch-0.1.0a3-cp310-abi3-win_amd64.whl", hash = "sha256:f7582fa0cdd67dba4533e3bfd109c5733636fede71fedda6e14a8bb798b2b132", size = 3703962, upload-time = "2026-11-27T04:41:58.085Z" },
 ]
 
 [[package]]
