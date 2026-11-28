@@ -15,14 +15,14 @@ from tests.test_api_queries import NESTED
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
-# Thirty aliased copies of the RFC overdue-invoices shape, each with a full page of 100.
+# Two aliased copies of the RFC overdue-invoices shape, each with a full page of 100.
 ALIASED = (
     "{ "
     + " ".join(
         f"a{i}: invoices {{ results(first: 100) {{ reference customer {{ name }} "
         "lines { totalCount results { position total } } "
         "allocations { totalCount results { amount payment { reference } } } } } "
-        for i in range(30)
+        for i in range(2)
     )
     + " }"
 )
@@ -62,7 +62,7 @@ def test_a_query_deeper_than_the_limit_is_a_client_error(settings: Any) -> None:
 
 
 def test_alias_amplification_over_the_cost_limit_is_a_client_error() -> None:
-    """Thirty aliased full pages exceed the cost budget with a 400."""
+    """Aliasing a full page of the RFC shape twice exceeds the cost budget with a 400."""
     _, token = make_world("A", ["invoices:read"])
     response = post(ALIASED, token)
     assert response.status_code == 400
