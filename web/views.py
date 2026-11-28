@@ -1,19 +1,31 @@
 """Views of the tenant UI. They only call the services."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import wraps
+from typing import Any
 from urllib.parse import urlencode
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import ProtectedError, QuerySet
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.views.decorators.http import require_http_methods, require_POST
 
-from billing.services import invoice_summary
+from billing.services import (
+    delete_customer,
+    invoice_summary,
+    list_customers,
+    save_customer,
+)
 from reconciliation.services import reconciliation_summary
-from tenancy.permissions import request_principal
+from tenancy.permissions import Permission, Principal, has_permission, request_principal
+from web.forms import CatalogForm, CustomerForm
 
-View = Callable[[HttpRequest], HttpResponse]
+View = Callable[..., HttpResponse]
 
 
 def tenant_required(view: View) -> View:
@@ -30,11 +42,11 @@ def tenant_required(view: View) -> View:
     """
 
     @wraps(view)
-    def wrapper(request: HttpRequest) -> HttpResponse:
+    def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         if request_principal(request) is None:
             query = urlencode({"next": request.get_full_path()}, safe="/")
             return redirect(f"{reverse('tenancy:list')}?{query}")
-        return view(request)
+        return view(request, *args, **kwargs)
 
     return login_required(wrapper)
 
@@ -55,3 +67,260 @@ def dashboard(request: HttpRequest) -> HttpResponse:
         "reconciliation": reconciliation_summary(principal),
     }
     return render(request, "web/dashboard.html", context)
+
+
+@dataclass
+class Catalog:
+    """What the generic list, form and delete views need to know about one kind of row.
+
+    Attributes:
+        name: Singular label, also the prefix of the URL names.
+        title: Heading of the list page.
+        rows: Read service that lists the rows the principal may see.
+        form: Form class that parses the input.
+        save: Service that persists a row.
+        remove: Service that deletes a row.
+        table: Template of the table fragment.
+        in_use: Text that follows the name when a row cannot be deleted because it is used.
+    """
+
+    name: str
+    title: str
+    rows: Callable[[Principal | None], QuerySet[Any]]
+    form: type[CatalogForm]
+    save: Callable[..., Any]
+    remove: Callable[[Principal | None, Any], None]
+    table: str
+    in_use: str
+
+    def url(self, kind: str) -> str:
+        """Build the namespaced URL name of one of the pages.
+
+        Args:
+            kind: Page kind, such as list, new, edit or delete.
+
+        Returns:
+            The URL name.
+        """
+        return f"web:{self.name}_{kind}"
+
+    @property
+    def list_url(self) -> str:
+        """URL name of the list page."""
+        return f"web:{self.name}s"
+
+    @property
+    def new_url(self) -> str:
+        """URL name of the create page."""
+        return self.url("new")
+
+    @property
+    def edit_url(self) -> str:
+        """URL name of the edit page."""
+        return self.url("edit")
+
+    @property
+    def delete_url(self) -> str:
+        """URL name of the delete endpoint."""
+        return self.url("delete")
+
+
+CUSTOMERS = Catalog(
+    name="customer",
+    title="Customers",
+    rows=list_customers,
+    form=CustomerForm,
+    save=save_customer,
+    remove=delete_customer,
+    table="web/_customer_table.html",
+    in_use="has invoices and cannot be deleted.",
+)
+
+
+def _is_htmx(request: HttpRequest) -> bool:
+    """Tell whether HTMX sent the request.
+
+    Args:
+        request: Current request.
+
+    Returns:
+        True for an HTMX request, which wants a fragment.
+    """
+    return request.headers.get("HX-Request") == "true"
+
+
+def _writer(request: HttpRequest) -> Principal:
+    """Return the principal of a request that may change catalog rows.
+
+    Args:
+        request: Current request.
+
+    Returns:
+        The principal.
+
+    Raises:
+        PermissionDenied: When the member may not write invoicing data.
+    """
+    principal = request_principal(request)
+    if principal is None or not has_permission(principal, Permission.INVOICES_WRITE):
+        raise PermissionDenied
+    return principal
+
+
+def _list(
+    request: HttpRequest, catalog: Catalog, *, status: int = 200, error: str = ""
+) -> HttpResponse:
+    """Render the rows, as a fragment for HTMX or as a page otherwise.
+
+    Args:
+        request: Current request.
+        catalog: Kind of row to list.
+        status: HTTP status of the response.
+        error: Message shown above the rows, if any.
+
+    Returns:
+        The response.
+    """
+    context = {"catalog": catalog, "error": error, **_table_context(request, catalog)}
+    template = catalog.table if _is_htmx(request) else "web/catalog_list.html"
+    return render(request, template, context, status=status)
+
+
+def _form(request: HttpRequest, catalog: Catalog, pk: int | None = None) -> HttpResponse:
+    """Show, validate and save the create or edit form of a row.
+
+    Args:
+        request: Current request.
+        catalog: Kind of row to edit.
+        pk: Primary key of the row to edit, or None to create one.
+
+    Returns:
+        The form with status 200 or 422, the refreshed table for HTMX after a save, or a
+        redirect to the list after a save without HTMX.
+    """
+    principal = _writer(request)
+    row = None if pk is None else get_object_or_404(catalog.rows(principal), pk=pk)
+    status = 200
+    if request.method == "POST":
+        form = catalog.form(request.POST, instance=row)
+        if form.is_valid():
+            try:
+                saved = catalog.save(principal, form.save(commit=False))
+            except ValidationError as error:
+                form.apply_service_errors(error)
+            else:
+                if _is_htmx(request):
+                    context = {"catalog": catalog, **_table_context(request, catalog)}
+                    return render(request, "web/_catalog_saved.html", context)
+                messages.success(request, f"{saved} was saved.")
+                return redirect(catalog.list_url)
+        status = 422
+    else:
+        form = catalog.form(instance=row)
+    action = reverse(catalog.new_url) if row is None else reverse(catalog.edit_url, args=[row.pk])
+    context = {
+        "catalog": catalog,
+        "form": form,
+        "action": action,
+        "heading": f"New {catalog.name}" if row is None else f"Edit {row}",
+    }
+    template = "web/_catalog_form.html" if _is_htmx(request) else "web/catalog_form.html"
+    return render(request, template, context, status=status)
+
+
+def _table_context(request: HttpRequest, catalog: Catalog) -> dict[str, Any]:
+    """Build the context of the table fragment that follows a save.
+
+    Args:
+        request: Current request.
+        catalog: Kind of row to list.
+
+    Returns:
+        The rows and whether the member may change them.
+    """
+    principal = request_principal(request)
+    return {
+        "rows": catalog.rows(principal).order_by("name"),
+        "can_write": has_permission(principal, Permission.INVOICES_WRITE),
+    }
+
+
+def _delete(request: HttpRequest, catalog: Catalog, pk: int) -> HttpResponse:
+    """Delete a row, or explain why it is kept.
+
+    Args:
+        request: Current request.
+        catalog: Kind of row to delete.
+        pk: Primary key of the row.
+
+    Returns:
+        The refreshed list, or the list with status 409 when other rows still use the row.
+    """
+    principal = _writer(request)
+    row = get_object_or_404(catalog.rows(principal), pk=pk)
+    label = str(row)
+    try:
+        catalog.remove(principal, row)
+    except ProtectedError:
+        return _list(request, catalog, status=409, error=f"{label} {catalog.in_use}")
+    if _is_htmx(request):
+        return _list(request, catalog)
+    messages.success(request, f"{label} was deleted.")
+    return redirect(catalog.list_url)
+
+
+@tenant_required
+def customers(request: HttpRequest) -> HttpResponse:
+    """List the customers of the active tenant.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+
+    Returns:
+        The page, or the table fragment for HTMX.
+    """
+    return _list(request, CUSTOMERS)
+
+
+@tenant_required
+@require_http_methods(["GET", "POST"])
+def customer_new(request: HttpRequest) -> HttpResponse:
+    """Show the new customer form and create the customer.
+
+    Args:
+        request: Current request.
+
+    Returns:
+        The form, the refreshed table, or a redirect.
+    """
+    return _form(request, CUSTOMERS)
+
+
+@tenant_required
+@require_http_methods(["GET", "POST"])
+def customer_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    """Show the edit form of a customer and save it.
+
+    Args:
+        request: Current request.
+        pk: Primary key of the customer.
+
+    Returns:
+        The form, the refreshed table, or a redirect.
+    """
+    return _form(request, CUSTOMERS, pk)
+
+
+@tenant_required
+@require_POST
+def customer_delete(request: HttpRequest, pk: int) -> HttpResponse:
+    """Delete a customer.
+
+    Args:
+        request: Current request.
+        pk: Primary key of the customer.
+
+    Returns:
+        The refreshed table, or a redirect.
+    """
+    return _delete(request, CUSTOMERS, pk)
