@@ -31,6 +31,10 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CELERY_BROKER_URL: str = env("CELERY_BROKER_URL", default="redis://localhost:6390/0")
 
+# Off by default: remitmatch alpha accuracy was measured on synthetic data only, so every
+# proposal waits in the review queue until a deployment opts in.
+RECONCILIATION_AUTO_APPLY: bool = env.bool("RECONCILIATION_AUTO_APPLY", default=False)
+
 MAILERS = build_mailers(env("EMAIL_URL", default="consolemail://"))
 DEFAULT_FROM_EMAIL: str = env("DEFAULT_FROM_EMAIL", default="InvoiceHub <no-reply@localhost>")
 

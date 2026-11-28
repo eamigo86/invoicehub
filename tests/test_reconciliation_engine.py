@@ -201,6 +201,7 @@ class TestRunReconciliation:
 class TestReconcileRun:
     """The task that proposes matches."""
 
+    @pytest.mark.usefixtures("auto_apply")
     def test_an_exact_reference_is_an_auto_one_to_one(
         self, writer: Principal, customer: Customer, account: BankAccount, tenant: Tenant
     ) -> None:

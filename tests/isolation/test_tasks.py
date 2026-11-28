@@ -173,6 +173,7 @@ def test_a_run_of_a_never_considers_the_rows_of_b() -> None:
         assert not MatchProposal.objects.exists()
 
 
+@pytest.mark.usefixtures("auto_apply")
 def test_a_run_of_b_applies_only_the_rows_of_b() -> None:
     """B's auto match is applied; A's transaction gets no payment and A's invoice is untouched."""
     tenants = [

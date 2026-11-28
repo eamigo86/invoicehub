@@ -176,3 +176,13 @@ def account(tenant: Tenant) -> BankAccount:
         The account.
     """
     return make_account()
+
+
+@pytest.fixture
+def auto_apply(settings: Any) -> None:
+    """Opt in to applying exact-reference auto matches, which is off by default.
+
+    Args:
+        settings: The pytest-django settings fixture.
+    """
+    settings.RECONCILIATION_AUTO_APPLY = True
