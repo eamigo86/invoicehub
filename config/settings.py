@@ -35,6 +35,15 @@ CELERY_BROKER_URL: str = env("CELERY_BROKER_URL", default="redis://localhost:639
 # proposal waits in the review queue until a deployment opts in.
 RECONCILIATION_AUTO_APPLY: bool = env.bool("RECONCILIATION_AUTO_APPLY", default=False)
 
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        # A different Redis database than the Celery broker.
+        "LOCATION": env("CACHE_URL", default="redis://localhost:6390/1"),
+    }
+}
+GRAPHQL_RATE_LIMIT_PER_MINUTE: int = env.int("GRAPHQL_RATE_LIMIT_PER_MINUTE", default=600)
+
 MAILERS = build_mailers(env("EMAIL_URL", default="consolemail://"))
 DEFAULT_FROM_EMAIL: str = env("DEFAULT_FROM_EMAIL", default="InvoiceHub <no-reply@localhost>")
 
@@ -140,4 +149,11 @@ DJANGO_GRAPHEX = {
     "SCHEMA": "api.schema.schema",
     "DEFAULT_PAGE_SIZE": 50,
     "MAX_PAGE_SIZE": 100,
+    # Depth: the deepest path of the schema is five levels (invoices, results, allocations,
+    # results, payment), so 6 leaves one level of slack. Cost: graphex charges 1 for each object
+    # or list field and multiplies what a page selects by its size, so the RFC overdue-invoices
+    # shape with customer, lines and allocations costs 5,252 for a page of 50 and 10,502 for a
+    # full page of 100; the budget fits the full page and refuses two aliased copies (21,004).
+    "MAX_QUERY_DEPTH": 6,
+    "MAX_QUERY_COST": 15_000,
 }
