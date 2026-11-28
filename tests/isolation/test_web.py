@@ -4,7 +4,7 @@ import pytest
 from django.test import Client
 
 from accounts.models import User
-from billing.models import Customer
+from billing.models import Customer, Product
 from reconciliation.models import ReconciliationRun
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant, TenantModel
@@ -214,6 +214,9 @@ class Kind:
 
 KINDS = {
     "customer": Kind("/customers/", Customer, {"name": "Renamed", "country": "US"}),
+    "product": Kind(
+        "/products/", Product, {"name": "Renamed", "price": "1.00"}, {"unit_price": 100}
+    ),
 }
 
 

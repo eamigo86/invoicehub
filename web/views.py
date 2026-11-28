@@ -17,13 +17,16 @@ from django.views.decorators.http import require_http_methods, require_POST
 
 from billing.services import (
     delete_customer,
+    delete_product,
     invoice_summary,
     list_customers,
+    list_products,
     save_customer,
+    save_product,
 )
 from reconciliation.services import reconciliation_summary
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
-from web.forms import CatalogForm, CustomerForm
+from web.forms import CatalogForm, CustomerForm, ProductForm
 
 View = Callable[..., HttpResponse]
 
@@ -134,6 +137,17 @@ CUSTOMERS = Catalog(
     remove=delete_customer,
     table="web/_customer_table.html",
     in_use="has invoices and cannot be deleted.",
+)
+
+PRODUCTS = Catalog(
+    name="product",
+    title="Products",
+    rows=list_products,
+    form=ProductForm,
+    save=save_product,
+    remove=delete_product,
+    table="web/_product_table.html",
+    in_use="is used on invoice lines and cannot be deleted.",
 )
 
 
@@ -324,3 +338,60 @@ def customer_delete(request: HttpRequest, pk: int) -> HttpResponse:
         The refreshed table, or a redirect.
     """
     return _delete(request, CUSTOMERS, pk)
+
+
+@tenant_required
+def products(request: HttpRequest) -> HttpResponse:
+    """List the products of the active tenant.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+
+    Returns:
+        The page, or the table fragment for HTMX.
+    """
+    return _list(request, PRODUCTS)
+
+
+@tenant_required
+@require_http_methods(["GET", "POST"])
+def product_new(request: HttpRequest) -> HttpResponse:
+    """Show the new product form and create the product.
+
+    Args:
+        request: Current request.
+
+    Returns:
+        The form, the refreshed table, or a redirect.
+    """
+    return _form(request, PRODUCTS)
+
+
+@tenant_required
+@require_http_methods(["GET", "POST"])
+def product_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    """Show the edit form of a product and save it.
+
+    Args:
+        request: Current request.
+        pk: Primary key of the product.
+
+    Returns:
+        The form, the refreshed table, or a redirect.
+    """
+    return _form(request, PRODUCTS, pk)
+
+
+@tenant_required
+@require_POST
+def product_delete(request: HttpRequest, pk: int) -> HttpResponse:
+    """Delete a product.
+
+    Args:
+        request: Current request.
+        pk: Primary key of the product.
+
+    Returns:
+        The refreshed table, or a redirect.
+    """
+    return _delete(request, PRODUCTS, pk)
