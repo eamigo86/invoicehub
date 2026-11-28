@@ -87,6 +87,7 @@ def test_the_statement_has_a_row_for_every_story() -> None:
     assert typo.amount > 0 and len(others) == 4
 
 
+@pytest.mark.usefixtures("auto_apply")
 def test_reconciling_the_demo_gives_every_outcome(
     enqueued_import: MagicMock,
     enqueued_reconcile: MagicMock,

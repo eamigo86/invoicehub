@@ -21,6 +21,7 @@ from tests.test_reconciliation_review import snapshot
 pytestmark = pytest.mark.django_db
 
 
+@pytest.mark.usefixtures("auto_apply")
 def test_an_auto_applied_proposal_is_undone_and_matched_again(
     writer: Principal, customer: Customer, account: BankAccount
 ) -> None:

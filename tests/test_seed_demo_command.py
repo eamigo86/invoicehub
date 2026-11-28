@@ -61,6 +61,7 @@ def test_refuses_to_run_without_debug(settings: Any) -> None:
 
 
 @pytest.mark.usefixtures("worker")
+@pytest.mark.usefixtures("auto_apply")
 def test_seeds_imports_and_reconciles_the_demo(media_root: Path) -> None:
     """With the worker running, the command prints the login and the reconciliation outcome.
 
@@ -87,6 +88,7 @@ def test_seeds_imports_and_reconciles_the_demo(media_root: Path) -> None:
 
 
 @pytest.mark.usefixtures("worker")
+@pytest.mark.usefixtures("auto_apply")
 def test_a_second_run_changes_nothing() -> None:
     """Running again prints the same outcome and creates no second tenant, user or run."""
     first = run_command()
@@ -99,6 +101,7 @@ def test_a_second_run_changes_nothing() -> None:
         assert ReconciliationRun.objects.count() == 1
 
 
+@pytest.mark.usefixtures("auto_apply")
 def test_a_rerun_finishes_an_interrupted_demo(
     settings: Any, enqueued_import: MagicMock, enqueued_reconcile: MagicMock
 ) -> None:
@@ -123,6 +126,7 @@ def test_a_rerun_finishes_an_interrupted_demo(
         assert ReconciliationRun.objects.count() == 1
 
 
+@pytest.mark.usefixtures("auto_apply")
 def test_it_polls_until_the_worker_finishes(
     settings: Any,
     monkeypatch: pytest.MonkeyPatch,

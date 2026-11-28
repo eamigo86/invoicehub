@@ -3,6 +3,7 @@
 import logging
 import time
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
@@ -100,12 +101,14 @@ HELD_STATES = (
 def _apply_exact_auto_matches(run: ReconciliationRun) -> int:
     """Apply the auto proposals of a run that name their invoice number exactly.
 
-    Alpha rule from the remitmatch guide: accuracy was measured on synthetic data only, so an
-    auto match is applied only when its reference signal is 1.0. Every other proposal waits in
-    the review queue. Each proposal is applied in its own savepoint under a system principal
-    with no user and no token. One that billing refuses, for example because its invoice
-    changed since matching, stays pending and the others continue. Any other error is logged
-    and treated the same way, so one proposal can never fail the whole run.
+    Nothing is applied unless the setting RECONCILIATION_AUTO_APPLY is true, and it defaults to
+    false: every proposal then waits in the review queue and zero is returned. When it is true
+    the alpha rule from the remitmatch guide holds: accuracy was measured on synthetic data
+    only, so an auto match is applied only when its reference signal is 1.0. Every other
+    proposal waits in the review queue. Each proposal is applied in its own savepoint under a
+    system principal with no user and no token. One that billing refuses, for example because
+    its invoice changed since matching, stays pending and the others continue. Any other error
+    is logged and treated the same way, so one proposal can never fail the whole run.
 
     Args:
         run: Run whose pending proposals are considered.
@@ -113,6 +116,8 @@ def _apply_exact_auto_matches(run: ReconciliationRun) -> int:
     Returns:
         How many proposals were applied.
     """
+    if not settings.RECONCILIATION_AUTO_APPLY:
+        return 0
     system = Principal(
         run.tenant_id, frozenset({Permission.INVOICES_WRITE, Permission.RECONCILIATION_WRITE})
     )

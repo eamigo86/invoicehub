@@ -121,6 +121,35 @@ def status_of(invoice: Invoice) -> str:
     return str(Invoice.objects.get(pk=invoice.pk).status)
 
 
+class TestAutoApplyGate:
+    """Auto application is off unless RECONCILIATION_AUTO_APPLY is set."""
+
+    def test_an_exact_reference_auto_match_stays_pending_by_default(
+        self,
+        writer: Principal,
+        customer: Customer,
+        account: BankAccount,
+    ) -> None:
+        """With the default setting nothing is applied and the run reports zero applied.
+
+        Args:
+            writer: Principal that may write reconciliation data.
+            customer: Customer to invoice.
+            account: Bank account of the transaction.
+        """
+        invoice = issued_invoice(writer, customer, 1000)
+        tx = make_tx(account, 1000, f"Payment {invoice.reference}")
+        run = start(writer)
+        proposal = MatchProposal.objects.get()
+        assert proposal.engine_status == MatchProposal.EngineStatus.AUTO
+        assert proposal.state == MatchProposal.State.PENDING
+        assert not Payment.objects.exists()
+        assert BankTransaction.objects.get(pk=tx.pk).payment_id is None
+        assert status_of(invoice) == Invoice.Status.ISSUED
+        assert (run.auto_count, run.applied_count) == (1, 0)
+
+
+@pytest.mark.usefixtures("auto_apply")
 class TestAutoApplication:
     """The task applies auto matches that name the invoice number exactly."""
 
