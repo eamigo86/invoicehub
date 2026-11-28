@@ -1,9 +1,11 @@
 """Request middleware that resolves the active tenant."""
 
+import zoneinfo
 from collections.abc import Callable
 
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.utils import timezone
 
 from tenancy.context import current_tenant_id, parse_tenant_id
 from tenancy.models import Membership
@@ -29,7 +31,9 @@ class TenantMiddleware:
     ignored and left untouched, and the request user, sync and async, becomes anonymous so a
     session identity never mixes with token authority. A bad Bearer token is answered 401
     without reaching the view; other Authorization schemes are ignored. The acting principal is
-    attached to the request for the permission service. It sits right after
+    attached to the request for the permission service. Member sessions display times in the
+    tenant timezone, which is active until the response is produced; token requests keep the
+    default timezone, so the API answers in UTC. It sits right after
     AuthenticationMiddleware so that the session and the user are available. It only sets the
     context variable: ATOMIC_REQUESTS wraps the view alone and this middleware runs outside
     that transaction, so a SET LOCAL here would have no effect. The database backend applies
@@ -64,9 +68,11 @@ class TenantMiddleware:
             pass
         else:
             if request.user.is_authenticated:
-                membership = Membership.objects.filter(
-                    user=request.user, tenant_id=tenant_id
-                ).first()
+                membership = (
+                    Membership.objects.filter(user=request.user, tenant_id=tenant_id)
+                    .select_related("tenant")
+                    .first()
+                )
         if membership is None:
             request.session.pop("tenant_id", None)
         return membership
@@ -100,6 +106,7 @@ class TenantMiddleware:
             membership = self._session_membership(request)
             principal = Principal.from_membership(membership) if membership else None
             tenant_id = membership.tenant_id if membership else None
+            zone = membership.tenant.timezone if membership else None
         else:
             api_token = authenticate_token(raw)
             if api_token is None:
@@ -110,9 +117,14 @@ class TenantMiddleware:
             request.auser = _anonymous_user
             principal = Principal.from_token(api_token)
             tenant_id = api_token.tenant_id
+            # The API answers in UTC; only member pages display the tenant timezone.
+            zone = None
         set_request_principal(request, principal)
         token = current_tenant_id.set(tenant_id)
+        if zone is not None:
+            timezone.activate(zoneinfo.ZoneInfo(zone))
         try:
             return self.get_response(request)
         finally:
+            timezone.deactivate()
             current_tenant_id.reset(token)
