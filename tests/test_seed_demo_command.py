@@ -73,10 +73,10 @@ def test_seeds_imports_and_reconciles_the_demo(media_root: Path) -> None:
         "http://localhost:8010/admin/",
         DEMO_EMAIL,
         DEMO_PASSWORD,
-        "4 applied",
+        "6 applied",
         "1 suggested",
         "1 ambiguous",
-        "2 bank rows unmatched",
+        "3 bank rows unmatched",
     ):
         assert expected in output
     saved = media_root / "demo" / "bank_statement.csv"
@@ -94,7 +94,7 @@ def test_a_second_run_changes_nothing() -> None:
     first = run_command()
     second = run_command()
     assert second == first
-    assert "4 applied" in second
+    assert "6 applied" in second
     assert Tenant.objects.count() == 1
     assert User.objects.count() == 1
     with tenant_context(Tenant.objects.get().pk):
@@ -119,7 +119,7 @@ def test_a_rerun_finishes_an_interrupted_demo(
     enqueued_import.side_effect = import_statement
     enqueued_reconcile.side_effect = reconcile_run
     output = run_command()
-    assert "4 applied" in output
+    assert "6 applied" in output
     assert "1 ambiguous" in output
     assert Tenant.objects.count() == 1
     with tenant_context(Tenant.objects.get().pk):
@@ -149,7 +149,7 @@ def test_it_polls_until_the_worker_finishes(
             import_statement(*call.args)
 
     monkeypatch.setattr("reconciliation.management.commands.seed_demo.time.sleep", worker_finishes)
-    assert "4 applied" in run_command()
+    assert "6 applied" in run_command()
 
 
 def test_a_worker_that_never_runs_times_out(settings: Any) -> None:
