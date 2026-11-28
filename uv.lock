@@ -325,7 +325,7 @@ wheels = [
 
 [[package]]
 name = "django-graphex"
-version = "4.1.0"
+version = "4.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
@@ -334,9 +334,9 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "text-unidecode" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8c/ed/c22e645b86bec0ccac311532847748a77caee1ce03d356b003c01ae4ac2c/django_graphex-4.1.0.tar.gz", hash = "sha256:fcd104038024fd197e3b6af73eae767a92f050899b3db361a30877138a943efa", size = 3151240, upload-time = "2026-10-27T02:31:49.212Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3c/9e/fac7fbaa1246a68931d00f01801778956cf59f0d78b11ec03c27721dcf70/django_graphex-4.3.0.tar.gz", hash = "sha256:f91de8be921dc4d038f07b6bf00c4bd0bb0c348e6a46823bd51359b335a4994c", size = 3180246, upload-time = "2026-11-27T04:27:23.706Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/30/b9/0f43b7487f26ff9a9691828687d3bbf042cba3fcd5b11dd64d4d750120e2/django_graphex-4.1.0-py3-none-any.whl", hash = "sha256:f0485628b9ed4944ec4203c311ac52bc60603395a60015e1a36b5b54240cd740", size = 643802, upload-time = "2026-10-27T02:31:47.526Z" },
+    { url = "https://files.pythonhosted.org/packages/65/b7/43312d886be2d1299c2ad54f551f1baf3181a4bd1b1e9db354855ba33eb4/django_graphex-4.3.0-py3-none-any.whl", hash = "sha256:73d0f9011c72d48e72f4c7994dc47e6e15d655db58c68131c382edd089c32ca9", size = 649340, upload-time = "2026-11-27T04:27:22.163Z" },
 ]
 
 [[package]]
@@ -557,7 +557,7 @@ requires-dist = [
     { name = "django", specifier = ">=6.1,<6.2" },
     { name = "django-allauth", specifier = ">=65.22.1" },
     { name = "django-environ", specifier = ">=0.14.0" },
-    { name = "django-graphex", specifier = "==4.1.0" },
+    { name = "django-graphex", specifier = "==4.3.0" },
     { name = "django-unfold", specifier = ">=0.110.1" },
     { name = "faker", specifier = ">=40.63.0" },
     { name = "gunicorn", specifier = ">=27.0.1" },
