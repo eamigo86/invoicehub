@@ -32,7 +32,7 @@
             {% with run=reconciliation.last_run %}
                 {% if run %}
                     <p class="mt-2 text-2xl font-semibold text-slate-900">{{ run.get_status_display }}</p>
-                    <p class="text-sm text-slate-500"><time datetime="{{ run.created_at|date:'c' }}">{{ run.created_at|date:"M j, Y H:i" }} UTC</time></p>
+                    <p class="text-sm text-slate-500"><time datetime="{{ run.created_at|date:'c' }}">{{ run.created_at|date:"M j, Y H:i T" }}</time></p>
                 {% else %}
                     <p class="mt-2 text-sm text-slate-500">No reconciliation run yet</p>
                 {% endif %}

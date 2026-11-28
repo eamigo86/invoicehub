@@ -1,6 +1,6 @@
 """The tenant dashboard and the base layout it renders in."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -186,6 +186,24 @@ def test_the_dashboard_shows_the_review_queue_and_the_last_run(client: Client) -
     body = text(client.get(PAGE))
     assert "Waiting for review" in body
     assert "Completed" in body
+
+
+def test_the_last_run_time_is_shown_in_the_tenant_timezone(client: Client) -> None:
+    """A run at 00:13 UTC on November 26 reads 19:13 EST on November 25 in New York.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, _ = signed_in(client)
+    tenant.timezone = "America/New_York"
+    tenant.save()
+    with tenant_context(tenant.pk):
+        run = ReconciliationRun.objects.create(config={})
+        ReconciliationRun.objects.filter(pk=run.pk).update(
+            created_at=datetime(2026, 11, 26, 0, 13, tzinfo=UTC)
+        )
+    body = text(client.get(PAGE))
+    assert "Nov 25, 2026 19:13 EST" in body
 
 
 def test_a_viewer_can_open_the_dashboard(client: Client) -> None:
