@@ -9,24 +9,27 @@ from urllib.parse import urlencode
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.paginator import Paginator
 from django.db.models import ProtectedError, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
 
+from billing.models import Invoice
 from billing.services import (
     delete_customer,
     delete_product,
     invoice_summary,
     list_customers,
+    list_invoices,
     list_products,
     save_customer,
     save_product,
 )
 from reconciliation.services import reconciliation_summary
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
-from web.forms import CatalogForm, CustomerForm, ProductForm
+from web.forms import CatalogForm, CustomerForm, InvoiceFilterForm, ProductForm
 
 View = Callable[..., HttpResponse]
 
@@ -395,3 +398,59 @@ def product_delete(request: HttpRequest, pk: int) -> HttpResponse:
         The refreshed table, or a redirect.
     """
     return _delete(request, PRODUCTS, pk)
+
+
+INVOICES_PER_PAGE = 50
+"""Rows of one page of the invoice list."""
+
+
+@tenant_required
+def invoices(request: HttpRequest) -> HttpResponse:
+    """List the invoices of the active tenant, filtered by the query string and paginated.
+
+    A filter value that does not validate lists nothing and answers 422, so a tampered customer
+    id never widens the list.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+
+    Returns:
+        The page, or the table fragment for HTMX.
+    """
+    principal = request_principal(request)
+    form = InvoiceFilterForm(request.GET, list_customers(principal).order_by("name"))
+    rows = list_invoices(principal).select_related("customer").order_by("-created_at", "-pk")
+    status = 200
+    if form.is_valid():
+        rows = form.narrow(rows)
+    else:
+        rows, status = rows.none(), 422
+    page = Paginator(rows, INVOICES_PER_PAGE).get_page(request.GET.get("page"))
+    # ponytail: balance_due() costs two queries per row, at most 100 a page; annotate if slow.
+    shown = [(row, row.balance_due() if _has_balance(row) else None) for row in page]
+    filters = request.GET.copy()
+    filters.pop("page", None)
+    context = {
+        "form": form,
+        "page": page,
+        "rows": shown,
+        "query": f"{filters.urlencode()}&" if filters else "",
+    }
+    template = "web/_invoice_table.html" if _is_htmx(request) else "web/invoice_list.html"
+    return render(request, template, context, status=status)
+
+
+def _has_balance(invoice: Invoice) -> bool:
+    """Tell whether the balance due of an invoice means something.
+
+    Args:
+        invoice: Invoice of a row.
+
+    Returns:
+        True for an invoice that was issued and not voided; drafts, credit notes and voided
+        invoices have no balance to collect.
+    """
+    return invoice.kind == Invoice.Kind.INVOICE and invoice.status not in (
+        Invoice.Status.DRAFT,
+        Invoice.Status.VOIDED,
+    )
