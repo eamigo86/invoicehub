@@ -18,7 +18,7 @@
                 <tbody class="divide-y divide-slate-100">
                     {% for invoice, balance in rows %}
                         <tr>
-                            <th scope="row" class="whitespace-nowrap px-4 py-3 text-left font-medium text-slate-900">{% if invoice.reference %}{{ invoice.reference }}{% else %}Draft{% endif %}{% if invoice.kind == "credit_note" %} <span class="text-xs font-normal text-slate-500">Credit note</span>{% endif %}</th>
+                            <th scope="row" class="whitespace-nowrap px-4 py-3 text-left font-medium text-slate-900"><a href="{% url 'web:invoice_detail' invoice.pk %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">{% if invoice.reference %}{{ invoice.reference }}{% else %}Draft{% endif %}</a>{% if invoice.kind == "credit_note" %} <span class="text-xs font-normal text-slate-500">Credit note</span>{% endif %}</th>
                             <td class="px-4 py-3 text-slate-600">{{ invoice.customer.name }}</td>
                             <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ invoice.issue_date|date:"M j, Y"|default:"—" }}</td>
                             <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ invoice.due_date|date:"M j, Y"|default:"—" }}</td>

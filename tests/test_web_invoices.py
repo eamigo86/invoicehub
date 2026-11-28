@@ -9,19 +9,21 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from billing.models import Customer, Invoice
+from billing.models import Customer, Invoice, TaxRate
 from billing.services import DraftLine, draft_credit_note, issue_invoice, save_draft
+from billing.tasks import render_invoice_pdf
 from core.models import Currency
 from tenancy.context import tenant_context
 from tenancy.models import Tenant
-from tests.test_payments import issued_invoice
-from tests.test_tenant_selection import text
+from tests.test_payments import issued_invoice, pay
+from tests.test_tenant_selection import make_user, text
 from tests.test_web_customers import make_customer, viewer_signed_in
 from tests.test_web_dashboard import owner_principal, signed_in
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
 HTMX = {"HX-Request": "true"}
+UID = "6f1d1a2e-0000-4000-8000-000000000001"
 
 
 def issue(
@@ -88,6 +90,8 @@ def table(client: Client, query: dict[str, str | int] | None = None) -> str:
 def test_the_url_sits_under_invoices() -> None:
     """The list route has a stable name and path."""
     assert reverse("web:invoices") == "/invoices/"
+    assert reverse("web:invoice_detail", args=[UID]) == f"/invoices/{UID}/"
+    assert reverse("web:invoice_pdf", args=[UID]) == f"/invoices/{UID}/pdf/"
 
 
 def test_the_navigation_links_invoices(client: Client) -> None:
@@ -138,8 +142,6 @@ def test_the_balance_due_counts_payments(client: Client) -> None:
     Args:
         client: Django test client fixture.
     """
-    from tests.test_payments import pay
-
     tenant, user = signed_in(client)
     with tenant_context(tenant.pk):
         writer = owner_principal(tenant, user.pk)
@@ -304,3 +306,224 @@ def test_htmx_gets_the_table_fragment_that_pushes_the_url(client: Client) -> Non
     assert 'hx-get="/invoices/"' in page
     assert 'hx-push-url="true"' in page
     assert 'hx-target="#invoice-table"' in page
+
+
+def detail(client: Client, invoice: Invoice) -> str:
+    """Fetch the detail page of an invoice.
+
+    Args:
+        client: Test client to ask with.
+        invoice: Invoice to open.
+
+    Returns:
+        The page as text.
+    """
+    response = client.get(f"/invoices/{invoice.pk}/")
+    assert response.status_code == 200
+    return text(response)
+
+
+def test_the_list_links_each_row_to_its_detail(client: Client) -> None:
+    """The number or draft label of a row opens the invoice.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    assert f'href="/invoices/{invoice.pk}/"' in table(client)
+
+
+def test_the_detail_shows_header_customer_lines_and_totals(client: Client) -> None:
+    """The page holds the header, the frozen customer, the lines and the totals.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    with tenant_context(tenant.pk):
+        customer = Customer.objects.create(name="Globex", city="Springfield", emails=["a@x.io"])
+        rate = TaxRate.objects.create(name="Sales", rate_bp=825)
+        writer = owner_principal(tenant, user.pk)
+        draft_row = save_draft(
+            writer,
+            Invoice(customer=customer, currency=Currency.USD, notes="Thanks!"),
+            [DraftLine("Consulting", Decimal("2"), 10000, tax_rates=(rate,))],
+        )
+        invoice = issue_invoice(writer, draft_row)
+        Customer.objects.filter(pk=customer.pk).update(name="Renamed")
+    body = detail(client, invoice)
+    assert invoice.reference in body
+    assert "Globex" in body and "Springfield" in body and "Renamed" not in body
+    assert "Consulting" in body
+    assert "100.00 USD" in body
+    assert "Sales (8.25%)" in body
+    assert "200.00 USD" in body
+    assert "16.50 USD" in body
+    assert "216.50 USD" in body
+    assert "Thanks!" in body
+    assert "Issued" in body
+
+
+def test_a_draft_detail_uses_the_live_customer_and_has_no_pdf_link(client: Client) -> None:
+    """A draft has no frozen customer and no number; it offers no download.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = draft(tenant, user.pk, make_customer(tenant, "Live Co"))
+    body = detail(client, invoice)
+    assert "Draft" in body and "Live Co" in body
+    assert "/pdf/" not in body
+    assert "Balance due" not in body
+
+
+def test_the_detail_shows_the_payments_and_the_balance(client: Client) -> None:
+    """Payments allocated to the invoice are listed and reduce the balance due.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    with tenant_context(tenant.pk):
+        writer = owner_principal(tenant, user.pk)
+        invoice = issued_invoice(writer, Customer.objects.create(name="Paid Co"), 1000)
+        payment = pay(writer, [(invoice, 400)])
+    body = detail(client, invoice)
+    assert "4.00 USD" in body
+    assert "6.00 USD" in body
+    assert payment.value_date.strftime("%b") in body
+
+
+def test_a_credit_note_detail_names_the_original(client: Client) -> None:
+    """A credit note says which invoice it corrects.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    original = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        note = draft_credit_note(owner_principal(tenant, user.pk), original)
+    body = detail(client, note)
+    assert "Credit note" in body
+    assert original.reference in body
+
+
+def test_the_detail_shows_times_in_the_tenant_timezone(client: Client) -> None:
+    """The issue moment is rendered with the tenant zone abbreviation, not UTC.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    tenant.timezone = "Pacific/Honolulu"
+    tenant.save()
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    assert invoice.issued_at is not None
+    local = timezone.localtime(invoice.issued_at, ZoneInfo("Pacific/Honolulu"))
+    body = detail(client, invoice)
+    assert local.strftime("%H:%M HST") in body
+    assert "UTC" not in body
+
+
+def test_an_unknown_invoice_is_a_404(client: Client) -> None:
+    """An id that matches no invoice is a 404 on both pages.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    assert client.get(f"/invoices/{UID}/").status_code == 404
+    assert client.get(f"/invoices/{UID}/pdf/").status_code == 404
+
+
+def test_a_viewer_opens_the_detail_and_the_pdf(client: Client) -> None:
+    """Every role holds invoices:read, so a viewer opens both pages.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant = viewer_signed_in(client)
+    tenant.legal_name, tenant.address_line1 = "Viewer Inc.", "1 Main St"
+    tenant.city, tenant.state, tenant.postal_code = "Austin", "TX", "78701"
+    tenant.save()
+    with tenant_context(tenant.pk):
+        invoice = issued_invoice(
+            owner_principal(tenant, make_user("boss").pk),
+            Customer.objects.create(name="Seen Co"),
+            1000,
+        )
+        render_invoice_pdf(str(tenant.pk), str(invoice.pk))
+    assert client.get(f"/invoices/{invoice.pk}/").status_code == 200
+    assert client.get(f"/invoices/{invoice.pk}/pdf/").status_code == 200
+
+
+def test_the_pdf_is_the_stored_file_named_after_the_number(client: Client) -> None:
+    """The download streams the stored bytes as an attachment named like the invoice.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        render_invoice_pdf(str(tenant.pk), str(invoice.pk))
+        stored = Invoice.objects.get(pk=invoice.pk).pdf.read()
+    response = client.get(f"/invoices/{invoice.pk}/pdf/")
+    assert response.status_code == 200
+    assert response.headers["Content-Type"] == "application/pdf"
+    assert response.headers["Content-Disposition"] == (
+        f'attachment; filename="{invoice.reference}.pdf"'
+    )
+    assert b"".join(response.streaming_content) == stored  # type: ignore[attr-defined]
+    assert stored.startswith(b"%PDF")
+    assert f'href="/invoices/{invoice.pk}/pdf/"' in detail(client, invoice)
+
+
+def test_an_issued_invoice_without_a_pdf_says_it_is_not_ready(client: Client) -> None:
+    """Before the task has rendered the file the download is a clear 404, and the page says so.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    response = client.get(f"/invoices/{invoice.pk}/pdf/")
+    assert response.status_code == 404
+    assert "not been rendered yet" in text(response)
+    body = detail(client, invoice)
+    assert "PDF is not ready yet" in body
+    assert "/pdf/" not in body
+    with tenant_context(tenant.pk):
+        assert not Invoice.objects.get(pk=invoice.pk).pdf
+
+
+def test_a_draft_has_no_pdf(client: Client) -> None:
+    """A draft is never rendered, so its download is a 404 with a message.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = draft(tenant, user.pk, make_customer(tenant))
+    response = client.get(f"/invoices/{invoice.pk}/pdf/")
+    assert response.status_code == 404
+    assert "draft" in text(response)
+
+
+def test_a_pdf_missing_from_storage_is_a_404_not_a_crash(client: Client) -> None:
+    """When the file recorded on the invoice is gone from storage, the answer is a 404.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        render_invoice_pdf(str(tenant.pk), str(invoice.pk))
+        Invoice.objects.get(pk=invoice.pk).pdf.delete(save=False)
+    response = client.get(f"/invoices/{invoice.pk}/pdf/")
+    assert response.status_code == 404
+    assert "not been rendered yet" in text(response)
