@@ -1,0 +1,494 @@
+"""The invoice actions of the tenant UI: issue and send, credit note and payment."""
+
+from datetime import UTC, datetime
+from unittest.mock import MagicMock
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+
+from billing.models import Customer, Invoice, InvoiceEmail
+from billing.services import draft_credit_note, send_invoice
+from tenancy.context import tenant_context
+from tenancy.models import Membership, Tenant
+from tests.test_tenant_selection import text
+from tests.test_web_customers import make_customer, viewer_signed_in
+from tests.test_web_dashboard import owner_principal, signed_in
+from tests.test_web_invoices import HTMX, UID, draft, issue
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+def detail_url(invoice: Invoice) -> str:
+    """Build the detail URL of an invoice.
+
+    Args:
+        invoice: Invoice to open.
+
+    Returns:
+        The URL path.
+    """
+    return f"/invoices/{invoice.pk}/"
+
+
+def reload(tenant: Tenant, invoice: Invoice) -> Invoice:
+    """Read an invoice again.
+
+    Args:
+        tenant: Tenant that owns the invoice.
+        invoice: Invoice to read.
+
+    Returns:
+        The stored row.
+    """
+    with tenant_context(tenant.pk):
+        stored: Invoice = Invoice.objects.get(pk=invoice.pk)
+    return stored
+
+
+def sends(tenant: Tenant) -> list[InvoiceEmail]:
+    """List the email requests of a tenant.
+
+    Args:
+        tenant: Tenant to read.
+
+    Returns:
+        The requests, oldest first.
+    """
+    with tenant_context(tenant.pk):
+        return list(InvoiceEmail.objects.order_by("created_at"))
+
+
+def page(client: Client, invoice: Invoice) -> str:
+    """Fetch the detail page of an invoice.
+
+    Args:
+        client: Test client to ask with.
+        invoice: Invoice to open.
+
+    Returns:
+        The page as text.
+    """
+    return text(client.get(detail_url(invoice)))
+
+
+def test_the_action_urls_sit_under_the_invoice() -> None:
+    """The issue and send endpoints have stable names and paths."""
+    assert reverse("web:invoice_issue", args=[UID]) == f"/invoices/{UID}/issue/"
+    assert reverse("web:invoice_send", args=[UID]) == f"/invoices/{UID}/send/"
+
+
+def test_a_draft_shows_the_issue_button_to_a_writer(client: Client) -> None:
+    """A draft of either kind offers Issue, and nothing else of the actions.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    original = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        note = draft_credit_note(owner_principal(tenant, user.pk), original)
+    own = draft(tenant, user.pk, make_customer(tenant, "Initech"))
+    for row in (own, note):
+        body = page(client, row)
+        assert f'action="/invoices/{row.pk}/issue/"' in body
+        assert "Send by email" not in body
+
+
+def test_issuing_numbers_the_draft_and_goes_back_to_the_detail(
+    client: Client, enqueued: MagicMock
+) -> None:
+    """The POST issues the draft, queues the PDF and shows the new number in a message.
+
+    Args:
+        client: Django test client fixture.
+        enqueued: Mock standing in for the PDF task delay.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    response = client.post(f"/invoices/{row.pk}/issue/")
+    assert response.status_code == 302
+    assert response.headers["Location"] == detail_url(row)
+    issued = reload(tenant, row)
+    assert issued.status == Invoice.Status.ISSUED
+    assert issued.reference.startswith("INV-")
+    assert f"issued as {issued.reference}" in text(client.get(response.headers["Location"]))
+    enqueued.assert_called_once()
+
+
+def test_a_credit_note_draft_is_issued_here_too(client: Client) -> None:
+    """The editor does not open credit notes, so the issue action covers them.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    original = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        note = draft_credit_note(owner_principal(tenant, user.pk), original)
+    assert client.post(f"/invoices/{note.pk}/issue/").status_code == 302
+    issued = reload(tenant, note)
+    assert issued.status == Invoice.Status.ISSUED
+    assert issued.reference.startswith("CN-")
+
+
+def test_issuing_with_htmx_redirects_through_a_header(client: Client) -> None:
+    """HTMX gets HX-Redirect instead of a 302.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    response = client.post(f"/invoices/{row.pk}/issue/", headers=HTMX)
+    assert response.status_code == 200
+    assert response.headers["HX-Redirect"] == detail_url(row)
+    assert reload(tenant, row).status == Invoice.Status.ISSUED
+
+
+def test_issuing_needs_post(client: Client) -> None:
+    """A GET is a 405 and changes nothing.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    assert client.get(f"/invoices/{row.pk}/issue/").status_code == 405
+    assert reload(tenant, row).status == Invoice.Status.DRAFT
+
+
+def test_issuing_twice_is_a_message_not_an_error(client: Client) -> None:
+    """The service refuses a second issue and the page says so.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    response = client.post(f"/invoices/{row.pk}/issue/")
+    assert response.status_code == 302
+    assert "could not be issued" in page(client, row)
+    assert reload(tenant, row).reference == row.reference
+
+
+def test_a_draft_without_lines_is_refused_with_the_reason(client: Client) -> None:
+    """A validation error of the service becomes a message with its text.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        row.lines.all().delete()
+    assert client.post(f"/invoices/{row.pk}/issue/").status_code == 302
+    assert "needs at least one line" in page(client, row)
+    assert reload(tenant, row).status == Invoice.Status.DRAFT
+
+
+def test_an_invoice_that_vanishes_before_the_service_runs_is_a_404(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft deleted between the lookup and the service is a 404, not a 500.
+
+    Args:
+        client: Django test client fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+
+    def vanished(*args: object) -> None:
+        raise Invoice.DoesNotExist
+
+    monkeypatch.setattr("web.actions.issue_invoice", vanished)
+    assert client.post(f"/invoices/{row.pk}/issue/").status_code == 404
+
+
+def test_the_send_form_has_a_fresh_key_per_render_and_the_customer_emails(
+    client: Client,
+) -> None:
+    """Each render of the page carries a new hidden key; recipients default to the customer.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    customer = make_customer(tenant)
+    with tenant_context(tenant.pk):
+        customer.emails = ["bill@globex.test", "ap@globex.test"]
+        customer.save()
+    row = issue(tenant, user.pk, customer)
+    first, second = page(client, row), page(client, row)
+    assert f'action="/invoices/{row.pk}/send/"' in first
+    assert "bill@globex.test, ap@globex.test" in first
+
+    def key(body: str) -> str:
+        return body.split('name="key" value="')[1].split('"')[0]
+
+    assert key(first) != key(second)
+    assert len(key(first)) == 36
+
+
+def test_only_an_issued_invoice_shows_the_send_form(client: Client) -> None:
+    """The form is offered on an issued invoice and never on a draft.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    assert "/send/" not in page(client, row)
+    issued = issue(tenant, user.pk, make_customer(tenant, "Initech"))
+    assert "/send/" in page(client, issued)
+
+
+def post_send(
+    client: Client,
+    invoice: Invoice,
+    key: str = "k-1",
+    recipients: str = "bill@globex.test",
+    **headers: str,
+) -> object:
+    """Post the send form.
+
+    Args:
+        client: Test client to post with.
+        invoice: Invoice to send.
+        key: Idempotency key of the form.
+        recipients: Recipients as typed.
+        **headers: Extra request headers.
+
+    Returns:
+        The response.
+    """
+    return client.post(
+        f"/invoices/{invoice.pk}/send/",
+        {"key": key, "recipients": recipients},
+        headers=headers or None,
+    )
+
+
+def test_sending_stores_the_request_and_queues_the_email(
+    client: Client, enqueued_email: MagicMock
+) -> None:
+    """The recipients are split on commas, spaces and semicolons and stored once each.
+
+    Args:
+        client: Django test client fixture.
+        enqueued_email: Mock standing in for the email task delay.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    response = post_send(client, row, recipients="a@x.test, b@x.test;a@x.test c@x.test")
+    assert response.status_code == 302  # type: ignore[attr-defined]
+    [email] = sends(tenant)
+    assert email.recipients == ["a@x.test", "b@x.test", "c@x.test"]
+    assert email.idempotency_key == "k-1"
+    enqueued_email.assert_called_once()
+    assert "queued" in page(client, row)
+
+
+def test_trailing_separators_in_the_recipients_are_ignored(
+    client: Client, enqueued_email: MagicMock
+) -> None:
+    """A comma or semicolon at either end of the typed list is not an empty address.
+
+    Args:
+        client: Django test client fixture.
+        enqueued_email: Mock standing in for the email task delay.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    response = post_send(client, row, recipients=", a@x.test; b@x.test,")
+    assert response.status_code == 302  # type: ignore[attr-defined]
+    [email] = sends(tenant)
+    assert email.recipients == ["a@x.test", "b@x.test"]
+
+
+def test_recipients_made_only_of_separators_send_nothing(
+    client: Client, enqueued_email: MagicMock
+) -> None:
+    """Commas and spaces alone are no address: nothing is stored and the member is told why.
+
+    Args:
+        client: Django test client fixture.
+        enqueued_email: Mock standing in for the email task delay.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    post_send(client, row, recipients=" , ; ")
+    assert sends(tenant) == []
+    enqueued_email.assert_not_called()
+    assert "Enter at least one email address." in page(client, row)
+
+
+def test_a_double_submit_sends_once(client: Client, enqueued_email: MagicMock) -> None:
+    """The same key twice stores one request, and a different recipient list is ignored.
+
+    Args:
+        client: Django test client fixture.
+        enqueued_email: Mock standing in for the email task delay.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    post_send(client, row, key="same", recipients="first@x.test")
+    post_send(client, row, key="same", recipients="second@x.test")
+    [email] = sends(tenant)
+    assert email.recipients == ["first@x.test"]
+    enqueued_email.assert_called_once()
+    post_send(client, row, key="other", recipients="second@x.test")
+    assert len(sends(tenant)) == 2
+
+
+def test_sending_with_htmx_redirects_through_a_header(client: Client) -> None:
+    """HTMX gets HX-Redirect to the detail page.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    response = post_send(client, row, **HTMX)
+    assert response.headers["HX-Redirect"] == detail_url(row)  # type: ignore[attr-defined]
+    assert len(sends(tenant)) == 1
+
+
+@pytest.mark.parametrize(
+    ("key", "recipients", "reason"),
+    [
+        ("k", "not-an-address", "valid email"),
+        ("k", "  ", "required"),
+        ("", "a@x.test", "required"),
+        ("k" * 101, "a@x.test", "at most 100"),
+    ],
+)
+def test_a_bad_form_is_a_message_and_stores_nothing(
+    client: Client, key: str, recipients: str, reason: str
+) -> None:
+    """Invalid input is explained on the detail page and nothing is requested.
+
+    Args:
+        client: Django test client fixture.
+        key: Posted key.
+        recipients: Posted recipients.
+        reason: Text the message must contain.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    response = post_send(client, row, key=key, recipients=recipients)
+    assert response.status_code == 302  # type: ignore[attr-defined]
+    assert reason in page(client, row)
+    assert sends(tenant) == []
+
+
+def test_a_draft_cannot_be_sent(client: Client) -> None:
+    """A forged post for a draft is refused by the service with a message.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    post_send(client, row)
+    assert "could not be sent" in page(client, row)
+    assert sends(tenant) == []
+
+
+def test_a_key_used_for_another_invoice_is_a_message(client: Client) -> None:
+    """The service refuses a key that belongs to another invoice.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    first = issue(tenant, user.pk, make_customer(tenant))
+    second = issue(tenant, user.pk, make_customer(tenant, "Initech"))
+    post_send(client, first, key="shared")
+    post_send(client, second, key="shared")
+    assert "used for another invoice" in page(client, second)
+    assert len(sends(tenant)) == 1
+
+
+def test_sending_an_invoice_that_vanished_is_a_404(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that no longer finds the invoice is a 404.
+
+    Args:
+        client: Django test client fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+
+    def vanished(*args: object) -> None:
+        raise Invoice.DoesNotExist
+
+    monkeypatch.setattr("web.actions.send_invoice", vanished)
+    assert post_send(client, row).status_code == 404  # type: ignore[attr-defined]
+
+
+def test_the_detail_lists_the_sends_in_the_tenant_timezone(client: Client) -> None:
+    """Each send shows recipients, a status and its time in the zone of the company.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    tenant.timezone = "Pacific/Honolulu"
+    tenant.save()
+    row = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        writer = owner_principal(tenant, user.pk)
+        done = send_invoice(writer, row, "done", ["paid@x.test"])
+        send_invoice(writer, row, "waiting", ["later@x.test"])
+        InvoiceEmail.objects.filter(pk=done.pk).update(
+            sent_at=datetime(2026, 6, 15, 3, 30, tzinfo=UTC)
+        )
+    body = page(client, row)
+    assert "paid@x.test" in body
+    assert "later@x.test" in body
+    assert "Sent" in body
+    assert "Queued" in body
+    assert "Jun 14, 2026 17:30 HST" in body
+
+
+def test_a_detail_without_sends_says_so(client: Client) -> None:
+    """An issued invoice that was never sent shows an empty state.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    assert "Not sent yet" in page(client, row)
+
+
+def test_a_viewer_sees_the_sends_but_no_action_and_gets_403_on_each(client: Client) -> None:
+    """A read-only member reads the page without buttons and cannot post to any action.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant = viewer_signed_in(client)
+    tenant.legal_name = "Viewer Co"
+    tenant.address_line1, tenant.city = "1 Main St", "Austin"
+    tenant.state, tenant.postal_code = "TX", "78701"
+    tenant.save()
+    with tenant_context(tenant.pk):
+        customer = Customer.objects.create(name="Globex")
+    owner = Membership.objects.get(tenant=tenant).user
+    row = issue(tenant, owner.pk, customer)
+    own_draft = draft(tenant, owner.pk, customer)
+    with tenant_context(tenant.pk):
+        send_invoice(owner_principal(tenant, owner.pk), row, "seen", ["seen@x.test"])
+    body = page(client, row)
+    assert "seen@x.test" in body
+    assert "/send/" not in body
+    assert "/issue/" not in page(client, own_draft)
+    assert client.post(f"/invoices/{own_draft.pk}/issue/").status_code == 403
+    assert post_send(client, row).status_code == 403  # type: ignore[attr-defined]
+    assert reload(tenant, own_draft).status == Invoice.Status.DRAFT
+    assert len(sends(tenant)) == 1

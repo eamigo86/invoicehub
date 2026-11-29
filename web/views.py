@@ -25,6 +25,7 @@ from billing.services import (
     delete_product,
     invoice_summary,
     list_customers,
+    list_invoice_emails,
     list_invoices,
     list_products,
     save_customer,
@@ -495,6 +496,9 @@ def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         "city": invoice.customer.city,
         "country": invoice.customer.country,
     }
+    principal = request_principal(request)
+    can_write = has_permission(principal, Permission.INVOICES_WRITE)
+    is_draft = invoice.status == Invoice.Status.DRAFT
     context = {
         "invoice": invoice,
         "customer": customer,
@@ -506,9 +510,14 @@ def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         "credited": invoice.credited_total(),
         "balance": invoice.balance_due() if _has_balance(invoice) else None,
         "pdf_ready": bool(invoice.pdf),
-        "can_edit": invoice.kind == Invoice.Kind.INVOICE
-        and invoice.status == Invoice.Status.DRAFT
-        and has_permission(request_principal(request), Permission.INVOICES_WRITE),
+        "can_edit": invoice.kind == Invoice.Kind.INVOICE and is_draft and can_write,
+        "can_issue": is_draft and can_write,
+        "can_send": can_write
+        and invoice.status not in (Invoice.Status.DRAFT, Invoice.Status.VOIDED),
+        # A new key with every render: a double submit repeats it and is sent once.
+        "send_key": uuid.uuid4(),
+        "send_recipients": ", ".join((invoice.customer_details or {}).get("emails", [])),
+        "sends": list_invoice_emails(principal).filter(invoice=invoice).order_by("-created_at"),
     }
     return render(request, "web/invoice_detail.html", context)
 

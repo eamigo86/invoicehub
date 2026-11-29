@@ -200,6 +200,21 @@ def list_payments(principal: Principal | None) -> QuerySet[Payment]:
     return Payment.objects.all()
 
 
+def list_invoice_emails(principal: Principal | None) -> QuerySet[InvoiceEmail]:
+    """Return the email requests of invoices the principal may read in the current tenant.
+
+    Row-Level Security and the tenant manager scope the rows; this adds the permission check.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        A queryset of the email requests of the current tenant.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    return InvoiceEmail.objects.all()
+
+
 def list_tax_rates(principal: Principal | None) -> QuerySet[TaxRate]:
     """Return the tax rates the principal may read in the current tenant.
 

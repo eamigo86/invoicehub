@@ -35,6 +35,7 @@ from billing.services import (
     invoice_summary,
     issue_invoice,
     list_customers,
+    list_invoice_emails,
     list_invoices,
     list_payments,
     list_products,
@@ -1076,14 +1077,16 @@ def test_b_cannot_list_the_customers_products_payments_and_tax_rates_of_a(
                     Payment(amount=1000, currency=Currency.USD, value_date=date(2026, 6, 15)),
                     [(invoice, 1000)],
                 ),
+                send_invoice(owner_of(tenant), invoice, f"key-{tenant.name}", ["x@example.com"]),
             )
     for tenant in (a, b):
-        customer, product, rate, payment = rows[tenant.pk]
+        customer, product, rate, payment, email = rows[tenant.pk]
         with tenant_context(tenant.pk):
             assert list(list_customers(owner_of(tenant))) == [customer]
             assert list(list_products(owner_of(tenant))) == [product]
             assert list(list_tax_rates(owner_of(tenant))) == [rate]
             assert list(list_payments(owner_of(tenant))) == [payment]
+            assert list(list_invoice_emails(owner_of(tenant))) == [email]
 
 
 def test_b_cannot_list_the_runs_and_proposals_of_a(tenants: tuple[Tenant, Tenant]) -> None:
