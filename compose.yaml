@@ -13,6 +13,8 @@ x-app-env: &app-env
   # Demo only: the public read-only token behind /graphiql/. Fictitious and published on
   # purpose, like the demo password in reconciliation/seed.py. Never use it outside Compose.
   GRAPHIQL_TOKEN: ih_demo-graphiql-public-read-only-token
+  # Demo only: the origin seed_demo prints in its links, from the published web port.
+  DEMO_BASE_URL: http://localhost:${WEB_PORT:-8010}
 
 x-app: &app
   build: .

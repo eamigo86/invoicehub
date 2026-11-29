@@ -8,6 +8,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.urls import reverse
 
 from reconciliation.models import BankStatementImport, ReconciliationRun
 from reconciliation.seed import DEMO_EMAIL, DEMO_PASSWORD, DEMO_SEED, seed_demo
@@ -21,8 +22,8 @@ POLL_SECONDS = 0.5
 """Pause between two reads of a row the worker is expected to finish."""
 RESET_HINT = "Run docker compose down -v to start over."
 """Appended to every failure, since a rerun resumes the same half-finished demo."""
-ADMIN_URL = "http://localhost:8010"
-"""Admin origin of the Compose default port."""
+DEFAULT_BASE_URL = "http://localhost:8010"
+"""Origin of the Compose default port, used when DEMO_BASE_URL is not set."""
 
 
 def _wait_for[T: BankStatementImport | ReconciliationRun](
@@ -81,11 +82,32 @@ class Command(BaseCommand):
             help="Seconds to wait for the worker at each step.",
         )
 
-    def _login(self) -> None:
-        """Print the admin address and the demo login."""
-        self.stdout.write(f"  Admin:     {ADMIN_URL}/admin/")
+    def _base(self) -> str:
+        """Return the published origin of the web service.
+
+        Returns:
+            DEMO_BASE_URL without a trailing slash, or the Compose default port when it is
+            unset or empty.
+        """
+        return (os.environ.get("DEMO_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+
+    def _links(self) -> None:
+        """Print the admin, GraphiQL and tenant UI addresses and the demo login.
+
+        Every address starts with DEMO_BASE_URL, which Compose builds from WEB_PORT, so the
+        links match the port the stack really publishes.
+        """
+        base = self._base()
+        self.stdout.write(f"  Admin:     {base}/admin/")
         if settings.GRAPHIQL_TOKEN:
-            self.stdout.write(f"  GraphiQL:  {ADMIN_URL}/graphiql/")
+            self.stdout.write(f"  GraphiQL:  {base}{reverse('api:graphiql')}")
+        for label, name in (
+            ("Dashboard", "web:dashboard"),
+            ("Invoices", "web:invoices"),
+            ("Bank", "web:bank_accounts"),
+            ("Queue", "web:review_queue"),
+        ):
+            self.stdout.write(f"  {label + ':':<10} {base}{reverse(name)}")
         self.stdout.write(f"  Email:     {DEMO_EMAIL}")
         self.stdout.write(f"  Password:  {DEMO_PASSWORD}")
 
@@ -156,7 +178,7 @@ class Command(BaseCommand):
             run_id = existing.pk
         run = _wait_for(ReconciliationRun, tenant_id, run_id, timeout, "run")
         self.stdout.write("Demo ready.")
-        self._login()
+        self._links()
         relative = os.path.relpath(path, settings.BASE_DIR)
         self.stdout.write(f"  Statement: {relative}, {statement.imported} rows imported")
         self.stdout.write(
@@ -164,4 +186,4 @@ class Command(BaseCommand):
             f"{run.ambiguous_count} ambiguous to review, "
             f"{run.unmatched_transactions} bank rows unmatched"
         )
-        self.stdout.write(f"  Review:    {ADMIN_URL}/admin/reconciliation/matchproposal/")
+        self.stdout.write(f"  Review:    {self._base()}/admin/reconciliation/matchproposal/")
