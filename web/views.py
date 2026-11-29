@@ -1,7 +1,6 @@
 """Views of the tenant UI. They only call the services."""
 
 import uuid
-from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
@@ -20,6 +19,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
 
 from billing.models import Invoice
+from billing.pdf import tax_breakdown
 from billing.services import (
     delete_customer,
     delete_product,
@@ -474,28 +474,6 @@ def _invoice(request: HttpRequest, pk: uuid.UUID) -> Invoice:
     return get_object_or_404(rows, pk=pk)
 
 
-def _tax_breakdown(invoice: Invoice) -> list[dict[str, Any]]:
-    """Group the line taxes of an invoice by name and rate.
-
-    Args:
-        invoice: Invoice whose lines and taxes are read.
-
-    Returns:
-        One row per name and rate, with the taxed net as basis and the tax amount, in the order
-        the taxes first appear.
-    """
-    groups: dict[tuple[str, int], dict[str, Any]] = defaultdict(lambda: {"basis": 0, "amount": 0})
-    for line in invoice.lines.all():
-        for tax in line.taxes.all():
-            group = groups[(tax.name, tax.rate_bp)]
-            group["basis"] += line.net
-            group["amount"] += tax.amount
-    return [
-        {"name": name, "rate": f"{rate_bp // 100}.{rate_bp % 100:02d}%", **group}
-        for (name, rate_bp), group in groups.items()
-    ]
-
-
 @tenant_required
 def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
     """Show an invoice: header, customer, lines, taxes, totals and its payments.
@@ -520,7 +498,7 @@ def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         "invoice": invoice,
         "customer": customer,
         "lines": invoice.lines.all(),
-        "breakdown": _tax_breakdown(invoice),
+        "breakdown": tax_breakdown(invoice),
         "allocations": invoice.allocations.select_related("payment").order_by(
             "payment__value_date"
         ),
