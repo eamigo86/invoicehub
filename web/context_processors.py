@@ -18,7 +18,7 @@ def active_tenant(request: HttpRequest) -> dict[str, Any]:
         request: Current request.
 
     Returns:
-        A dictionary with the tenant and whether the member may read the settings, or an empty
+        A dictionary with the tenant and what the member may do in the settings, or an empty
         one outside the web pages or without a tenant.
     """
     match = request.resolver_match
@@ -28,4 +28,5 @@ def active_tenant(request: HttpRequest) -> dict[str, Any]:
     return {
         "active_tenant": Tenant.objects.get(pk=principal.tenant_id),
         "can_view_settings": has_permission(principal, Permission.INVOICES_READ),
+        "can_manage_tokens": has_permission(principal, Permission.TOKENS_MANAGE),
     }

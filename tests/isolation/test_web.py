@@ -27,7 +27,7 @@ from reconciliation.models import (
 )
 from reconciliation.services import accept_proposal
 from tenancy.context import tenant_context
-from tenancy.models import Membership, Tenant, TenantModel
+from tenancy.models import ApiToken, Membership, Tenant, TenantModel
 from tenancy.permissions import TOKEN_SCOPES, Permission, Principal
 from tenancy.tokens import issue_token
 from tests.test_payments import issued_invoice
@@ -2494,3 +2494,249 @@ def test_an_api_token_does_not_open_the_settings_pages(world: World, company: Co
         assert response.status_code == 302, url
         assert response.headers["Location"].startswith("/accounts/login/"), url
     assert company.snapshot() == before
+
+
+TOKENS = "/settings/tokens/"
+TOKEN_FORM = {"name": "Hijack", "scopes": ["invoices:read"]}
+
+
+class Tokens:
+    """The API tokens of each tenant and the requests that try to reach B's.
+
+    Attributes:
+        world: Two-tenant world.
+        tokens: Primary key of the token of each tenant, by label.
+    """
+
+    def __init__(self, world: World) -> None:
+        """Issue one token in each tenant.
+
+        Args:
+            world: Two-tenant world.
+        """
+        self.world = world
+        self.tokens: dict[str, Any] = {}
+        for label, tenant, name in (("a", world.a, "Alpha CI"), ("b", world.b, "Secret CI")):
+            with tenant_context(tenant.pk):
+                owner = Principal(tenant.pk, frozenset(Permission))
+                self.tokens[label] = issue_token(owner, name, [Permission.INVOICES_READ])[0].pk
+
+    def pages(self) -> list[str]:
+        """List the pages that need no id.
+
+        Returns:
+            URL paths to GET.
+        """
+        return [TOKENS, f"{TOKENS}new/"]
+
+    def writes(self, label: str) -> list[tuple[str, dict[str, Any]]]:
+        """Build every write request against a tenant's tokens, plus the issue form.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            Pairs of a URL and the posted data, with the id-free one first.
+        """
+        return [
+            (f"{TOKENS}new/", TOKEN_FORM),
+            (f"{TOKENS}{self.tokens[label]}/revoke/", {}),
+        ]
+
+    def snapshot(self, label: str = "b") -> list[tuple[str, bool, bool]]:
+        """Describe the tokens of a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The name, revoked state and introspection flag of each token, sorted.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        rows = ApiToken.objects.filter(tenant=tenant)
+        return sorted((t.name, t.revoked_at is not None, t.allow_introspection) for t in rows)
+
+
+@pytest.fixture
+def tokens(world: World) -> Tokens:
+    """Prepare the tokens of both tenants.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The prepared tokens.
+    """
+    return Tokens(world)
+
+
+def test_the_token_page_shows_only_the_active_tenants_tokens(world: World, tokens: Tokens) -> None:
+    """Ann sees A's token and nothing of B's.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+    """
+    body = world.client.get(TOKENS).content.decode()
+    assert "Alpha CI" in body
+    assert "Secret CI" not in body
+    assert f"{TOKENS}{tokens.tokens['b']}/revoke/" not in body
+
+
+def test_a_guessed_token_id_of_another_tenant_is_a_404_on_revoke(
+    world: World, tokens: Tokens
+) -> None:
+    """Ann cannot revoke B's token by its id, and B's token stays active.
+
+    Her own id answers first, so the 404 comes from the tenant scoping and not from a
+    missing route.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+    """
+    before = tokens.snapshot()
+    own_url, _ = tokens.writes("a")[1]
+    assert world.client.post(own_url).status_code == 302
+    assert tokens.snapshot("a") == [("Alpha CI", True, False)]
+    url, data = tokens.writes("b")[1]
+    assert world.client.post(url, data).status_code == 404
+    assert tokens.snapshot() == before
+
+
+def test_a_posted_token_or_tenant_never_moves_an_action_to_b(world: World, tokens: Tokens) -> None:
+    """Posting B's ids to A's routes revokes and issues in A only.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+    """
+    before = tokens.snapshot()
+    foreign = {
+        "tenant": str(world.b.pk),
+        "tenant_id": str(world.b.pk),
+        "token_id": str(tokens.tokens["b"]),
+        "id": str(tokens.tokens["b"]),
+    }
+    issue = world.client.post(f"{TOKENS}new/", {**TOKEN_FORM, **foreign})
+    assert issue.status_code == 200
+    revoke = world.client.post(f"{TOKENS}{tokens.tokens['a']}/revoke/", foreign)
+    assert revoke.status_code == 302
+    assert tokens.snapshot() == before
+    assert tokens.snapshot("a") == [("Alpha CI", True, False), ("Hijack", False, False)]
+
+
+def test_a_tampered_session_tenant_reaches_no_token_page(world: World, tokens: Tokens) -> None:
+    """With B in the session, every token route sends ann to the picker and changes nothing.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = tokens.snapshot()
+    for url in tokens.pages():
+        response = world.client.get(url)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+        assert "Secret" not in response.content.decode()
+    for url, data in tokens.writes("b"):
+        response = world.client.post(url, data)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+    assert tokens.snapshot() == before
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_token_pages(
+    world: World, tokens: Tokens
+) -> None:
+    """A superuser with B in the session can neither read nor change B's tokens.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = tokens.snapshot()
+    for url in tokens.pages():
+        assert world.client.get(url).status_code == 302, url
+    for url, data in tokens.writes("b"):
+        assert world.client.post(url, data).status_code == 302, url
+    assert tokens.snapshot() == before
+
+
+def test_a_member_of_both_tenants_manages_only_the_active_ones_tokens(
+    world: World, tokens: Tokens
+) -> None:
+    """A user in A and B cannot revoke B's token while A is active, and can once B is.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    before = tokens.snapshot()
+    url, data = tokens.writes("b")[1]
+    assert world.client.post(url, data).status_code == 404
+    assert tokens.snapshot() == before
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    assert "Secret CI" in world.client.get(TOKENS).content.decode()
+    assert world.client.post(url, data).status_code == 302
+    assert tokens.snapshot() == [("Secret CI", True, False)]
+    before_a = tokens.snapshot("a")
+    own_url, _ = tokens.writes("a")[1]
+    assert world.client.post(own_url).status_code == 404
+    assert tokens.snapshot("a") == before_a
+
+
+@pytest.mark.parametrize("role", [Membership.Role.VIEWER, Membership.Role.ACCOUNTANT])
+def test_a_role_without_tokens_manage_gets_403_on_every_token_route(
+    world: World, tokens: Tokens, role: Membership.Role
+) -> None:
+    """A viewer or an accountant of A can neither list nor change A's or B's tokens.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+        role: Role without tokens:manage.
+    """
+    member = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=member, tenant=world.a, role=role)
+    world.client.force_login(member)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    before = {label: tokens.snapshot(label) for label in "ab"}
+    for url in tokens.pages():
+        assert world.client.get(url).status_code == 403, url
+    for label in "ab":
+        for url, data in tokens.writes(label):
+            assert world.client.post(url, data).status_code == 403, url
+    assert {label: tokens.snapshot(label) for label in "ab"} == before
+
+
+def test_an_api_token_does_not_open_the_token_pages(world: World, tokens: Tokens) -> None:
+    """A token of B sent to the token routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        tokens: Tokens of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", sorted(TOKEN_SCOPES))
+    headers = {"Authorization": f"Bearer {raw}"}
+    before = tokens.snapshot()
+    for url in tokens.pages():
+        response = Client().get(url, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    for url, data in tokens.writes("b"):
+        response = Client().post(url, data, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    assert tokens.snapshot() == before

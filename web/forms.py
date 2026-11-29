@@ -20,6 +20,7 @@ from core.models import Currency
 from reconciliation import services as reconciliation_services
 from reconciliation.models import BankAccount
 from tenancy.models import Tenant
+from tenancy.permissions import TOKEN_SCOPES
 from web.templatetags.money import money
 
 CONTROL = (
@@ -292,6 +293,23 @@ class SeriesForm(CatalogForm):
         if InvoiceSeries.objects.exclude(pk=self.instance.pk).filter(kind=kind).exists():
             raise ValidationError("A series of this kind already exists.")
         return kind
+
+
+class TokenForm(forms.Form):
+    """Ask for the name and scopes of a new API token, and nothing else.
+
+    There is deliberately no field for development tokens or for a chosen token value.
+
+    Attributes:
+        name: Label of the token.
+        scopes: Scopes to grant, chosen from the token scopes.
+    """
+
+    name = forms.CharField(max_length=200, widget=forms.TextInput(attrs={"class": CONTROL}))
+    scopes = forms.MultipleChoiceField(
+        choices=[(scope.value, scope.value) for scope in sorted(TOKEN_SCOPES)],
+        widget=forms.CheckboxSelectMultiple,
+    )
 
 
 class StatementUploadForm(forms.Form):

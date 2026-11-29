@@ -1,0 +1,49 @@
+{% extends "web/base.html" %}
+{% load tz %}
+{% block title %}API tokens{% endblock title %}
+{% block content %}
+    <h1 class="mb-6 text-2xl font-semibold tracking-tight text-slate-900">Settings</h1>
+    {% include "web/_settings_nav.html" %}
+    <div class="mb-4 flex justify-end">
+        <a href="{% url 'web:token_new' %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">New API token</a>
+    </div>
+    {% if rows %}
+        <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50 text-left text-slate-500">
+                    <tr>
+                        <th scope="col" class="px-4 py-3 font-medium">Name</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Scopes</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Created by</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Created</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Status</th>
+                        <th scope="col" class="px-4 py-3"><span class="sr-only">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    {% timezone active_tenant.timezone %}
+                    {% for row in rows %}
+                        <tr>
+                            <th scope="row" class="px-4 py-3 text-left font-medium text-slate-900">{{ row.name }}</th>
+                            <td class="px-4 py-3 text-slate-600">{{ row.scopes|join:", " }}</td>
+                            <td class="px-4 py-3 text-slate-600">{{ row.created_by.email|default:"—" }}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ row.created_at|date:"Y-m-d H:i" }}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{% if row.revoked_at %}Revoked {{ row.revoked_at|date:"Y-m-d H:i" }}{% else %}Active{% endif %}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-right">
+                                {% if not row.revoked_at %}
+                                    <form method="post" action="{% url 'web:token_revoke' row.pk %}" class="inline">
+                                        {% csrf_token %}
+                                        <button type="submit" class="rounded-md px-2 py-1 text-red-700 hover:underline focus-visible:outline-2 focus-visible:outline-red-600">Revoke<span class="sr-only"> {{ row.name }}</span></button>
+                                    </form>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                    {% endtimezone %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">No API tokens yet</p>
+    {% endif %}
+{% endblock content %}

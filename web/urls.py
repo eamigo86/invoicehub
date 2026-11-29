@@ -2,7 +2,7 @@
 
 from django.urls import path
 
-from web import actions, bank, company, editor, review, views
+from web import actions, bank, company, editor, review, tokens, views
 
 app_name = "web"
 
@@ -53,4 +53,7 @@ urlpatterns = [
     path("settings/series/new/", company.series_new, name="series_new"),
     path("settings/series/<int:pk>/edit/", company.series_edit, name="series_edit"),
     path("settings/series/<int:pk>/delete/", company.series_delete, name="series_delete"),
+    path("settings/tokens/", tokens.tokens, name="tokens"),
+    path("settings/tokens/new/", tokens.token_new, name="token_new"),
+    path("settings/tokens/<int:pk>/revoke/", tokens.token_revoke, name="token_revoke"),
 ]
