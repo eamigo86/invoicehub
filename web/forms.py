@@ -16,6 +16,8 @@ from billing.models import Customer, Invoice, InvoiceLine, Product, TaxRate
 from billing.pdf import format_basis_points
 from billing.services import DraftLine
 from core.models import Currency
+from reconciliation import services as reconciliation_services
+from reconciliation.models import BankAccount
 
 CONTROL = (
     "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm "
@@ -125,6 +127,66 @@ class ProductForm(CatalogForm):
         if price is not None:
             self.instance.unit_price = int(price.scaleb(2))
         return data
+
+
+class BankAccountForm(CatalogForm):
+    """Create or edit a bank account and the CSV layout of its statements."""
+
+    class Meta:
+        """Model options."""
+
+        model = BankAccount
+        fields = [
+            "name",
+            "account_identifier",
+            "currency",
+            "date_column",
+            "amount_column",
+            "description_column",
+            "payer_column",
+            "date_format",
+        ]
+
+    def clean_name(self) -> str:
+        """Refuse a name already used by another account of the tenant.
+
+        The tenant is not a form field, so the model does not check this on its own.
+
+        Returns:
+            The cleaned name.
+
+        Raises:
+            ValidationError: When the name is taken.
+        """
+        name: str = self.cleaned_data["name"]
+        if BankAccount.objects.exclude(pk=self.instance.pk).filter(name=name).exists():
+            raise ValidationError("A bank account with this name already exists.")
+        return name
+
+
+class StatementUploadForm(forms.Form):
+    """The file of one statement upload, checked for size before any of it is read.
+
+    Attributes:
+        file: The uploaded CSV. Django refuses a missing or empty file.
+    """
+
+    file = forms.FileField()
+
+    def clean_file(self) -> Any:
+        """Refuse a file over the size limit of the service.
+
+        Returns:
+            The uploaded file.
+
+        Raises:
+            ValidationError: When the file is larger than the statement size limit.
+        """
+        file = self.cleaned_data["file"]
+        limit = reconciliation_services.MAX_STATEMENT_BYTES
+        if file.size is not None and file.size > limit:
+            raise ValidationError(f"The file is too large: the limit is {limit} bytes.")
+        return file
 
 
 class InvoiceFilterForm(forms.Form):

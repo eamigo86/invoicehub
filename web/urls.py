@@ -2,7 +2,7 @@
 
 from django.urls import path
 
-from web import actions, editor, views
+from web import actions, bank, editor, views
 
 app_name = "web"
 
@@ -30,4 +30,9 @@ urlpatterns = [
     ),
     path("invoices/<uuid:pk>/payment/", actions.invoice_payment, name="invoice_payment"),
     path("invoices/<uuid:pk>/pdf/", views.invoice_pdf, name="invoice_pdf"),
+    path("bank/", bank.bank_accounts, name="bank_accounts"),
+    path("bank/new/", bank.bank_account_new, name="bank_account_new"),
+    path("bank/imports/<uuid:pk>/", bank.bank_import, name="bank_import"),
+    path("bank/<uuid:pk>/edit/", bank.bank_account_edit, name="bank_account_edit"),
+    path("bank/<uuid:pk>/upload/", bank.bank_account_upload, name="bank_account_upload"),
 ]
