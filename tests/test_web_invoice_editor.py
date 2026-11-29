@@ -1,5 +1,6 @@
 """The draft invoice editor of the tenant UI: create, edit, line rows and the access rules."""
 
+import re
 from datetime import date
 from decimal import Decimal
 from html.parser import HTMLParser
@@ -11,7 +12,8 @@ from django.test import Client
 from django.urls import reverse
 
 from billing.models import Customer, Invoice, InvoiceLine, Product, TaxRate
-from billing.services import InvalidTransition, draft_credit_note
+from billing.services import DraftLine, InvalidTransition, draft_credit_note, save_draft
+from core.models import Currency
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant
 from tests.test_tenant_selection import text
@@ -297,6 +299,29 @@ def test_the_edit_form_is_prefilled(client: Client) -> None:
     assert 'value="Widget"' in body
     assert 'value="5.00"' in body
     assert "selected" in body and "Globex" in body
+
+
+def test_the_edit_form_shows_stored_quantities_without_trailing_zeros(client: Client) -> None:
+    """A stored 2 shows as 2, 10 as 10 and 1.5 as 1.5.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    customer = make_customer(tenant, "Globex")
+    with tenant_context(tenant.pk):
+        invoice = save_draft(
+            owner_principal(tenant, user.pk),
+            Invoice(customer=customer, currency=Currency.USD),
+            [
+                DraftLine("A", Decimal(2), 100),
+                DraftLine("B", Decimal(10), 100),
+                DraftLine("C", Decimal("1.5"), 100),
+            ],
+        )
+    body = text(client.get(f"/invoices/{invoice.pk}/edit/"))
+    shown = re.findall(r'name="line-\d+-quantity"[^>]*value="([^"]*)"', body)
+    assert shown == ["2", "10", "1.5"]
 
 
 def test_editing_replaces_the_lines_and_the_header(client: Client) -> None:

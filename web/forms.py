@@ -555,7 +555,7 @@ def stored_lines(
         prefix = f"line-{index}-"
         data[f"{prefix}description"] = line.description
         data[f"{prefix}product"] = str(line.product_id or "")
-        data[f"{prefix}quantity"] = str(line.quantity)
+        data[f"{prefix}quantity"] = f"{line.quantity.normalize():f}"
         data[f"{prefix}price"] = str(Decimal(line.unit_price).scaleb(-2))
         data[f"{prefix}discount"] = str(Decimal(line.discount_bp).scaleb(-2))
         data.setlist(
