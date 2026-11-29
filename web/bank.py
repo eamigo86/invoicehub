@@ -1,10 +1,11 @@
-"""Views of the bank pages: accounts, statement uploads and the import status.
+"""Views of the bank pages: accounts, statement uploads, imports and reconciliation runs.
 
 They only call the services. Reading needs invoices:read; writing needs reconciliation:write.
 """
 
 import uuid
 
+from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404, HttpRequest, HttpResponse
@@ -16,7 +17,9 @@ from reconciliation.models import BankAccount
 from reconciliation.services import (
     create_import,
     list_bank_accounts,
+    list_reconciliation_runs,
     list_statement_imports,
+    run_reconciliation,
     save_bank_account,
 )
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
@@ -207,3 +210,64 @@ def bank_import(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
     row = get_object_or_404(rows, pk=pk)
     template = "web/_import_row.html" if _is_htmx(request) else "web/bank_import.html"
     return render(request, template, {"row": row, "imports": [row]})
+
+
+@tenant_required
+def bank_runs(request: HttpRequest) -> HttpResponse:
+    """List the reconciliation runs of the active tenant and offer to start one.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+
+    Returns:
+        The page.
+    """
+    principal = request_principal(request)
+    context = {
+        "runs": list_reconciliation_runs(principal).order_by("-created_at", "-pk"),
+        "can_write": has_permission(principal, Permission.RECONCILIATION_WRITE),
+        "auto_apply": settings.RECONCILIATION_AUTO_APPLY,
+    }
+    return render(request, "web/bank_runs.html", context)
+
+
+@tenant_required
+@require_POST
+def bank_run_start(request: HttpRequest) -> HttpResponse:
+    """Request a reconciliation run, or go to the one that is already pending.
+
+    Args:
+        request: Current request.
+
+    Returns:
+        A redirect to the page of the run, which polls its status.
+    """
+    run = run_reconciliation(_writer(request))
+    return _go(request, reverse("web:bank_run", args=[run.pk]))
+
+
+@tenant_required
+def bank_run(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Show the status and the counts of one run, which a pending run asks for every two seconds.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+        pk: Primary key of the run.
+
+    Returns:
+        The status block for HTMX, or a page that holds it.
+    """
+    run = get_object_or_404(list_reconciliation_runs(request_principal(request)), pk=pk)
+    counts = [
+        ("Transactions considered", run.transactions_considered),
+        ("Invoices considered", run.invoices_considered),
+        ("Auto matches", run.auto_count),
+        ("Applied", run.applied_count),
+        ("Suggested", run.suggested_count),
+        ("Ambiguous", run.ambiguous_count),
+        ("Unmatched transactions", run.unmatched_transactions),
+        ("Unmatched invoices", run.unmatched_invoices),
+    ]
+    context = {"run": run, "counts": counts, "auto_apply": settings.RECONCILIATION_AUTO_APPLY}
+    template = "web/_run_status.html" if _is_htmx(request) else "web/bank_run.html"
+    return render(request, template, context)

@@ -1,0 +1,44 @@
+{% extends "web/base.html" %}
+{% block title %}Reconciliation runs{% endblock title %}
+{% block content %}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Reconciliation runs</h1>
+        {% if can_write %}
+            <form method="post" action="{% url 'web:bank_run_start' %}">
+                {% csrf_token %}
+                <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Start a run</button>
+            </form>
+        {% endif %}
+    </div>
+    <div class="mt-4">{% include "web/_auto_apply_note.html" %}</div>
+    <div class="mt-6">
+        {% if runs %}
+            <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+                <table class="min-w-full divide-y divide-slate-200 text-sm">
+                    <thead class="bg-slate-50 text-left text-slate-500">
+                        <tr>
+                            <th scope="col" class="px-4 py-3 font-medium">Requested</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Status</th>
+                            <th scope="col" class="px-4 py-3 text-right font-medium">Auto</th>
+                            <th scope="col" class="px-4 py-3 text-right font-medium">Suggested</th>
+                            <th scope="col" class="px-4 py-3 text-right font-medium">Ambiguous</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for run in runs %}
+                            <tr>
+                                <th scope="row" class="whitespace-nowrap px-4 py-3 text-left font-medium text-slate-900"><a href="{% url 'web:bank_run' run.pk %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">{{ run.created_at|date:"M j, Y H:i T" }}</a></th>
+                                <td class="px-4 py-3 text-slate-600">{{ run.get_status_display }}</td>
+                                <td class="px-4 py-3 text-right tabular-nums text-slate-900">{{ run.auto_count }}</td>
+                                <td class="px-4 py-3 text-right tabular-nums text-slate-900">{{ run.suggested_count }}</td>
+                                <td class="px-4 py-3 text-right tabular-nums text-slate-900">{{ run.ambiguous_count }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">No reconciliation runs yet</p>
+        {% endif %}
+    </div>
+{% endblock content %}

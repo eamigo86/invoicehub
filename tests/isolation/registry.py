@@ -554,6 +554,9 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:bank_account_edit",
         "web:bank_account_upload",
         "web:bank_import",
+        "web:bank_runs",
+        "web:bank_run",
+        "web:bank_run_start",
     }
 )
 """Names of the project URLs that have isolation cases; add every new project URL name here.

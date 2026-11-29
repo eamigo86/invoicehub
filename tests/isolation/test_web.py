@@ -1570,3 +1570,217 @@ def test_an_api_token_does_not_open_the_bank_pages(world: World, bank: Bank) -> 
         assert response.status_code == 302, url
         assert response.headers["Location"].startswith("/accounts/login/"), url
     assert bank.snapshot() == before
+
+
+START = "/bank/runs/start/"
+
+
+class Runs:
+    """The runs of each tenant and the requests that try to reach B's.
+
+    Attributes:
+        world: Two-tenant world.
+        runs: Primary key of the completed run of each tenant, by label.
+    """
+
+    def __init__(self, world: World) -> None:
+        """Create a completed run with a recognizable counter in each tenant.
+
+        Args:
+            world: Two-tenant world.
+        """
+        self.world = world
+        self.runs: dict[str, Any] = {}
+        for label, tenant, count in (("a", world.a, 7101), ("b", world.b, 4242)):
+            with tenant_context(tenant.pk):
+                row = ReconciliationRun.objects.create(
+                    config={}, status="completed", auto_count=count
+                )
+                self.runs[label] = row.pk
+
+    def reads(self, label: str) -> list[str]:
+        """List the pages that show the runs of a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            URL paths to GET.
+        """
+        return ["/bank/runs/", f"/bank/runs/{self.runs[label]}/"]
+
+    def count(self, label: str = "b") -> int:
+        """Count the runs of a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The number of runs.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        with tenant_context(tenant.pk):
+            return ReconciliationRun.objects.count()
+
+
+@pytest.fixture
+def runs(world: World) -> Runs:
+    """Prepare the runs of both tenants.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The prepared rows.
+    """
+    return Runs(world)
+
+
+def test_the_runs_page_shows_only_the_active_tenants_runs(world: World, runs: Runs) -> None:
+    """Ann sees A's run and nothing of B's, on the list and on the run page.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    body = world.client.get("/bank/runs/").content.decode()
+    assert f"/bank/runs/{runs.runs['a']}/" in body
+    assert str(runs.runs["b"]) not in body
+    detail = world.client.get(f"/bank/runs/{runs.runs['a']}/").content.decode()
+    assert "7101" in detail
+    assert "4242" not in detail
+
+
+def test_a_guessed_run_id_of_another_tenant_is_a_404(world: World, runs: Runs) -> None:
+    """Ann cannot open or poll B's run by its id, while her own run answers.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    assert world.client.get(f"/bank/runs/{runs.runs['a']}/").status_code == 200
+    url = f"/bank/runs/{runs.runs['b']}/"
+    assert world.client.get(url).status_code == 404
+    assert world.client.get(url, headers=HTMX).status_code == 404
+
+
+def test_starting_a_run_never_touches_b(world: World, runs: Runs) -> None:
+    """A run started by ann lands in A, whatever tenant the request names.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    before = runs.count()
+    data = {"tenant": str(world.b.pk), "tenant_id": str(world.b.pk)}
+    response = world.client.post(START, data)
+    assert response.status_code == 302
+    assert runs.count() == before
+    assert runs.count("a") == 2
+    with tenant_context(world.a.pk):
+        started = ReconciliationRun.objects.get(status="pending")
+    assert response.headers["Location"] == f"/bank/runs/{started.pk}/"
+
+
+def test_a_tampered_session_tenant_reaches_no_run_page(world: World, runs: Runs) -> None:
+    """With B in the session, every run route sends ann to the picker and starts nothing.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = runs.count()
+    for url in runs.reads("b"):
+        response = world.client.get(url)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+        assert "4242" not in response.content.decode()
+    response = world.client.post(START)
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/tenants/?next=")
+    assert runs.count() == before
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_run_pages(
+    world: World, runs: Runs
+) -> None:
+    """A superuser with B in the session can neither read B's runs nor start one.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = runs.count()
+    for url in runs.reads("b"):
+        assert world.client.get(url).status_code == 302, url
+    assert world.client.post(START).status_code == 302
+    assert runs.count() == before
+
+
+def test_a_member_of_both_tenants_runs_only_in_the_active_one(world: World, runs: Runs) -> None:
+    """A user in A and B reads and starts runs in B only once B is active, and then not A's.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    assert world.client.get(f"/bank/runs/{runs.runs['b']}/").status_code == 404
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    assert world.client.get(f"/bank/runs/{runs.runs['b']}/").status_code == 200
+    assert world.client.get(f"/bank/runs/{runs.runs['a']}/").status_code == 404
+    before_a = runs.count("a")
+    assert world.client.post(START).status_code == 302
+    assert runs.count("a") == before_a
+    assert runs.count("b") == 3
+
+
+def test_a_viewer_reads_the_runs_and_gets_403_on_starting_one(world: World, runs: Runs) -> None:
+    """A read-only member of A reads A's runs, never B's, and cannot start a run anywhere.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    assert world.client.get("/bank/runs/").status_code == 200
+    assert world.client.get(f"/bank/runs/{runs.runs['a']}/").status_code == 200
+    assert world.client.get(f"/bank/runs/{runs.runs['b']}/").status_code == 404
+    before = {label: runs.count(label) for label in "ab"}
+    assert world.client.post(START).status_code == 403
+    assert world.client.post(START, headers=HTMX).status_code == 403
+    assert {label: runs.count(label) for label in "ab"} == before
+
+
+def test_an_api_token_does_not_open_the_run_pages(world: World, runs: Runs) -> None:
+    """A token of B sent to the run routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        runs: Runs of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        scopes: list[str] = [Permission.INVOICES_READ, Permission.RECONCILIATION_WRITE]
+        _, raw = issue_token(owner, "web", scopes)
+    headers = {"Authorization": f"Bearer {raw}"}
+    before = runs.count()
+    for url in runs.reads("b"):
+        response = Client().get(url, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    response = Client().post(START, headers=headers)
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/accounts/login/")
+    assert runs.count() == before
