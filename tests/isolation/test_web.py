@@ -7,7 +7,7 @@ import pytest
 from django.test import Client
 
 from accounts.models import User
-from billing.models import Customer, Invoice, InvoiceEmail, Product, TaxRate
+from billing.models import Customer, Invoice, InvoiceEmail, Payment, Product, TaxRate
 from billing.services import DraftLine, save_draft, send_invoice
 from billing.tasks import render_invoice_pdf
 from reconciliation.models import ReconciliationRun
@@ -1106,21 +1106,27 @@ class Actions:
                 f"/invoices/{self.issued[label]}/send/",
                 {"key": f"key-{label}", "recipients": "evil@x.test"},
             ),
+            (f"/invoices/{self.issued[label]}/credit-note/", {}),
+            (
+                f"/invoices/{self.issued[label]}/payment/",
+                {"amount": "10.00", "value_date": "2026-06-15", "reference": "evil"},
+            ),
         ]
 
-    def snapshot(self, label: str = "b") -> tuple[dict[Any, str], int]:
+    def snapshot(self, label: str = "b") -> tuple[dict[Any, str], int, int]:
         """Describe what the actions change in a tenant.
 
         Args:
             label: Tenant label, a or b.
 
         Returns:
-            The status of every invoice by key, and the number of email requests.
+            The status of every invoice by key, the number of email requests and the number of
+            payments.
         """
         tenant = self.world.a if label == "a" else self.world.b
         with tenant_context(tenant.pk):
             statuses = {row.pk: row.status for row in Invoice.objects.all()}
-            return statuses, InvoiceEmail.objects.count()
+            return statuses, InvoiceEmail.objects.count(), Payment.objects.count()
 
 
 @pytest.fixture
@@ -1208,9 +1214,10 @@ def test_a_member_of_both_tenants_acts_only_in_the_active_one(
     world.client.post(f"/tenants/{world.b.pk}/select/")
     for url, data in actions.attacks("b"):
         assert world.client.post(url, data).status_code == 302, url
-    statuses, emails = actions.snapshot()
+    statuses, emails, paid = actions.snapshot()
     assert statuses[actions.drafts.b_draft] == Invoice.Status.ISSUED
-    assert emails == 1
+    assert statuses[actions.issued["b"]] == Invoice.Status.PARTIALLY_PAID
+    assert (emails, paid, len(statuses)) == (1, 1, 3)
     before_a = actions.snapshot("a")
     for url, data in actions.attacks("a"):
         assert world.client.post(url, data).status_code == 404, url

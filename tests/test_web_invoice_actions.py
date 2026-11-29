@@ -1,13 +1,17 @@
 """The invoice actions of the tenant UI: issue and send, credit note and payment."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import Any
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
+from django.core.exceptions import ValidationError
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
-from billing.models import Customer, Invoice, InvoiceEmail
+from billing.models import Customer, Invoice, InvoiceEmail, Payment
 from billing.services import draft_credit_note, send_invoice
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant
@@ -492,3 +496,359 @@ def test_a_viewer_sees_the_sends_but_no_action_and_gets_403_on_each(client: Clie
     assert post_send(client, row).status_code == 403  # type: ignore[attr-defined]
     assert reload(tenant, own_draft).status == Invoice.Status.DRAFT
     assert len(sends(tenant)) == 1
+
+
+def credit_url(invoice: Invoice) -> str:
+    """Build the credit note endpoint of an invoice.
+
+    Args:
+        invoice: Invoice to credit.
+
+    Returns:
+        The URL path.
+    """
+    return f"/invoices/{invoice.pk}/credit-note/"
+
+
+def pay_url(invoice: Invoice) -> str:
+    """Build the payment endpoint of an invoice.
+
+    Args:
+        invoice: Invoice to pay.
+
+    Returns:
+        The URL path.
+    """
+    return f"/invoices/{invoice.pk}/payment/"
+
+
+def post_payment(
+    client: Client,
+    invoice: Invoice,
+    amount: str = "5.25",
+    value_date: str = "2026-06-15",
+    reference: str = "WIRE-1",
+    **headers: str,
+) -> Any:
+    """Post the payment form.
+
+    Args:
+        client: Test client to post with.
+        invoice: Invoice that is paid.
+        amount: Amount as typed.
+        value_date: Value date as typed.
+        reference: Reference as typed.
+        **headers: Extra request headers.
+
+    Returns:
+        The response.
+    """
+    data = {"amount": amount, "value_date": value_date, "reference": reference}
+    return client.post(pay_url(invoice), data, headers=headers or None)
+
+
+def payments(tenant: Tenant) -> list[Payment]:
+    """List the payments of a tenant.
+
+    Args:
+        tenant: Tenant to read.
+
+    Returns:
+        The payments, oldest first.
+    """
+    with tenant_context(tenant.pk):
+        return list(Payment.objects.order_by("created_at"))
+
+
+def test_the_credit_note_and_payment_urls_sit_under_the_invoice() -> None:
+    """The endpoints have stable names and paths."""
+    assert reverse("web:invoice_credit_note", args=[UID]) == f"/invoices/{UID}/credit-note/"
+    assert reverse("web:invoice_payment", args=[UID]) == f"/invoices/{UID}/payment/"
+
+
+def test_only_an_issued_invoice_offers_a_credit_note(client: Client) -> None:
+    """The button shows on an issued invoice, not on a draft or on a credit note.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        note = draft_credit_note(owner_principal(tenant, user.pk), row)
+    own_draft = draft(tenant, user.pk, make_customer(tenant, "Initech"))
+    assert f'action="{credit_url(row)}"' in page(client, row)
+    assert "/credit-note/" not in page(client, own_draft)
+    assert "/credit-note/" not in page(client, note)
+
+
+def test_a_credit_note_is_drafted_for_the_full_amount(client: Client) -> None:
+    """The POST drafts the credit note and opens it, ready to be issued.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant), cents=4321)
+    response = client.post(credit_url(row))
+    with tenant_context(tenant.pk):
+        note = Invoice.objects.get(kind=Invoice.Kind.CREDIT_NOTE)
+    assert note.original_id == row.pk
+    assert (note.status, note.total) == (Invoice.Status.DRAFT, 4321)
+    assert response.status_code == 302
+    assert response.headers["Location"] == detail_url(note)
+    body = text(client.get(response.headers["Location"]))
+    assert "credit note was drafted" in body
+    assert f'action="/invoices/{note.pk}/issue/"' in body
+
+
+def test_drafting_a_credit_note_with_htmx_redirects_to_it(client: Client) -> None:
+    """HTMX gets HX-Redirect to the credit note.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    response = client.post(credit_url(row), headers=HTMX)
+    with tenant_context(tenant.pk):
+        note = Invoice.objects.get(kind=Invoice.Kind.CREDIT_NOTE)
+    assert response.headers["HX-Redirect"] == detail_url(note)
+
+
+def test_a_draft_cannot_be_credited(client: Client) -> None:
+    """A forged post for a draft is refused with a message, and no note is created.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    response = client.post(credit_url(row))
+    assert response.headers["Location"] == detail_url(row)
+    assert "could not be credited" in page(client, row)
+    with tenant_context(tenant.pk):
+        assert not Invoice.objects.filter(kind=Invoice.Kind.CREDIT_NOTE).exists()
+
+
+def test_a_credit_note_needs_post(client: Client) -> None:
+    """A GET is a 405.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    assert client.get(credit_url(row)).status_code == 405
+
+
+def test_crediting_an_invoice_that_vanished_is_a_404(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that no longer finds the invoice is a 404.
+
+    Args:
+        client: Django test client fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+
+    def vanished(*args: object) -> None:
+        raise Invoice.DoesNotExist
+
+    monkeypatch.setattr("web.actions.draft_credit_note", vanished)
+    assert client.post(credit_url(row)).status_code == 404
+
+
+def test_the_payment_form_defaults_to_the_balance_and_the_tenant_date(client: Client) -> None:
+    """The amount is the balance due and the date is today in the zone of the company.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    tenant.timezone = "Pacific/Kiritimati"
+    tenant.save()
+    row = issue(tenant, user.pk, make_customer(tenant), cents=123456)
+    body = page(client, row)
+    today = timezone.localdate(timezone=ZoneInfo("Pacific/Kiritimati")).isoformat()
+    assert f'action="{pay_url(row)}"' in body
+    assert 'value="1234.56"' in body
+    assert f'value="{today}"' in body
+
+
+def test_a_partial_payment_is_stored_and_allocated(client: Client) -> None:
+    """The amount is parsed with Decimal into cents and the invoice becomes partially paid.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant), cents=1000)
+    response = post_payment(client, row, amount="0.10")
+    assert response.status_code == 302
+    assert response.headers["Location"] == detail_url(row)
+    [payment] = payments(tenant)
+    assert (payment.amount, payment.currency) == (10, "USD")
+    assert payment.value_date == date(2026, 6, 15)
+    assert payment.reference == "WIRE-1"
+    assert payment.source == Payment.Source.MANUAL
+    assert reload(tenant, row).status == Invoice.Status.PARTIALLY_PAID
+    body = page(client, row)
+    assert "payment was recorded" in body
+    assert "WIRE-1" in body
+    assert "9.90 USD" in body
+
+
+def test_paying_the_balance_marks_the_invoice_paid(client: Client) -> None:
+    """A payment of the whole balance settles the invoice and hides the form.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant), cents=1000)
+    post_payment(client, row, amount="10.00", reference="")
+    assert reload(tenant, row).status == Invoice.Status.PAID
+    assert "/payment/" not in page(client, row)
+
+
+def test_paying_with_htmx_redirects_through_a_header(client: Client) -> None:
+    """HTMX gets HX-Redirect to the detail page.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    response = post_payment(client, row, **HTMX)
+    assert response.headers["HX-Redirect"] == detail_url(row)
+    assert len(payments(tenant)) == 1
+
+
+@pytest.mark.parametrize(
+    ("amount", "value_date", "reason"),
+    [
+        ("10.01", "2026-06-15", "At most the balance due of 10.00 USD"),
+        ("0", "2026-06-15", "greater than or equal to 0.01"),
+        ("-1", "2026-06-15", "greater than or equal to 0.01"),
+        ("", "2026-06-15", "This field is required"),
+        ("abc", "2026-06-15", "Enter a number"),
+        ("1.005", "2026-06-15", "no more than 2 decimal places"),
+        ("5", "", "This field is required"),
+        ("5", "15/06/2026", "Enter a valid date"),
+    ],
+)
+@pytest.mark.parametrize("htmx", [False, True])
+def test_a_bad_payment_is_refused_inline_with_422(
+    client: Client, amount: str, value_date: str, reason: str, htmx: bool
+) -> None:
+    """The form is shown again with the error and what was typed; nothing is stored.
+
+    Args:
+        client: Django test client fixture.
+        amount: Posted amount.
+        value_date: Posted date.
+        reason: Text the page must contain.
+        htmx: Whether the request comes from HTMX.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant), cents=1000)
+    headers = HTMX if htmx else {}
+    response = post_payment(client, row, amount, value_date, reference="KEEP-ME", **headers)
+    assert response.status_code == 422
+    body = text(response)
+    assert reason in body
+    assert 'value="KEEP-ME"' in body
+    assert "<html" in body
+    assert payments(tenant) == []
+    assert reload(tenant, row).status == Invoice.Status.ISSUED
+
+
+def test_a_service_refusal_is_shown_on_the_form(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A validation error of the service, such as a balance that shrank, is a 422 on the form.
+
+    Args:
+        client: Django test client fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+
+    def refuse(*args: object) -> None:
+        raise ValidationError("The balance changed.")
+
+    monkeypatch.setattr("web.actions.record_payment", refuse)
+    response = post_payment(client, row)
+    assert response.status_code == 422
+    assert "The balance changed." in text(response)
+
+
+def test_a_draft_cannot_be_paid(client: Client) -> None:
+    """A forged post for a draft is refused by the service with a message.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = draft(tenant, user.pk, make_customer(tenant))
+    response = post_payment(client, row, amount="1.00")
+    assert response.status_code == 302
+    assert "could not be paid" in page(client, row)
+    assert payments(tenant) == []
+
+
+def test_paying_an_invoice_that_vanished_is_a_404(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that no longer finds the invoice is a 404.
+
+    Args:
+        client: Django test client fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+
+    def vanished(*args: object) -> None:
+        raise Invoice.DoesNotExist
+
+    monkeypatch.setattr("web.actions.record_payment", vanished)
+    assert post_payment(client, row).status_code == 404
+
+
+def test_a_payment_needs_post(client: Client) -> None:
+    """A GET is a 405.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    assert client.get(pay_url(row)).status_code == 405
+
+
+def test_a_viewer_sees_neither_button_nor_form_and_gets_403(client: Client) -> None:
+    """A read-only member cannot credit or pay.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant = viewer_signed_in(client)
+    tenant.legal_name = "Viewer Co"
+    tenant.address_line1, tenant.city = "1 Main St", "Austin"
+    tenant.state, tenant.postal_code = "TX", "78701"
+    tenant.save()
+    with tenant_context(tenant.pk):
+        customer = Customer.objects.create(name="Globex")
+    owner = Membership.objects.get(tenant=tenant).user
+    row = issue(tenant, owner.pk, customer)
+    body = page(client, row)
+    assert "/credit-note/" not in body
+    assert "/payment/" not in body
+    assert client.post(credit_url(row)).status_code == 403
+    assert post_payment(client, row).status_code == 403
+    assert payments(tenant) == []

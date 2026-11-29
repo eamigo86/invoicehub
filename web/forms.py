@@ -1,6 +1,7 @@
 """Forms of the tenant UI. They parse and validate input; the services decide and persist."""
 
 import re
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -405,3 +406,53 @@ class SendForm(forms.Form):
             except ValidationError:
                 raise ValidationError(f"{address} is not a valid email address.") from None
         return addresses
+
+
+class PaymentForm(forms.Form):
+    """Record a payment of one invoice, asking for the amount in decimal units.
+
+    The amount is parsed with Decimal and stored as integer cents, so no float is involved. It
+    may not exceed the balance due, which the page showed when it was rendered.
+
+    Attributes:
+        cents: Validated amount in cents, set once the form is valid.
+    """
+
+    amount = forms.DecimalField(min_value=Decimal("0.01"), max_digits=14, decimal_places=2)
+    value_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    reference = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, data: Any, balance: int, currency: str, today: date) -> None:
+        """Bind the posted data, or prefill the balance due and today.
+
+        Args:
+            data: Posted data, or None for an unbound form.
+            balance: Balance due of the invoice, in cents.
+            currency: Currency code of the invoice, for the message about the balance.
+            today: Today in the timezone of the tenant, the default value date.
+        """
+        super().__init__(data, initial={"amount": Decimal(balance).scaleb(-2), "value_date": today})
+        self.cents = 0
+        self.balance = balance
+        self.currency = currency
+        for field in self.fields.values():
+            field.widget.attrs["class"] = CONTROL
+
+    def clean_amount(self) -> Decimal:
+        """Refuse an amount above the balance due and remember it in cents.
+
+        Returns:
+            The amount.
+
+        Raises:
+            ValidationError: When the amount exceeds the balance due.
+        """
+        amount: Decimal = self.cleaned_data["amount"]
+        cents = int(amount.scaleb(2))
+        if cents > self.balance:
+            units, rest = divmod(self.balance, 100)
+            raise ValidationError(
+                f"At most the balance due of {units:,}.{rest:02d} {self.currency}."
+            )
+        self.cents = cents
+        return amount

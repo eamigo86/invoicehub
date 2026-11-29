@@ -16,11 +16,13 @@ from django.http import FileResponse, HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 
 from billing.models import Invoice
 from billing.pdf import tax_breakdown
 from billing.services import (
+    CREDITABLE_STATUSES,
     delete_customer,
     delete_product,
     invoice_summary,
@@ -33,7 +35,7 @@ from billing.services import (
 )
 from reconciliation.services import reconciliation_summary
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
-from web.forms import CatalogForm, CustomerForm, InvoiceFilterForm, ProductForm
+from web.forms import CatalogForm, CustomerForm, InvoiceFilterForm, PaymentForm, ProductForm
 
 View = Callable[..., HttpResponseBase]
 
@@ -487,7 +489,27 @@ def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
     Returns:
         The page.
     """
-    invoice = _invoice(request, pk)
+    return detail_response(request, _invoice(request, pk))
+
+
+def detail_response(
+    request: HttpRequest,
+    invoice: Invoice,
+    status: int = 200,
+    payment_form: PaymentForm | None = None,
+) -> HttpResponse:
+    """Render the detail page of an invoice, with the actions its state and the member allow.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+        invoice: Invoice to show, with its customer and original loaded.
+        status: HTTP status of the response.
+        payment_form: Payment form to show, such as one bound to refused input; a fresh one by
+            default.
+
+    Returns:
+        The page.
+    """
     # The customer of an issued invoice is the frozen copy, so a later edit never changes it.
     customer = invoice.customer_details or {
         "name": invoice.customer.name,
@@ -512,14 +534,22 @@ def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         "pdf_ready": bool(invoice.pdf),
         "can_edit": invoice.kind == Invoice.Kind.INVOICE and is_draft and can_write,
         "can_issue": is_draft and can_write,
+        "can_credit": invoice.kind == Invoice.Kind.INVOICE
+        and invoice.status in CREDITABLE_STATUSES
+        and can_write,
         "can_send": can_write
         and invoice.status not in (Invoice.Status.DRAFT, Invoice.Status.VOIDED),
         # A new key with every render: a double submit repeats it and is sent once.
         "send_key": uuid.uuid4(),
         "send_recipients": ", ".join((invoice.customer_details or {}).get("emails", [])),
+        "payment_form": payment_form,
         "sends": list_invoice_emails(principal).filter(invoice=invoice).order_by("-created_at"),
     }
-    return render(request, "web/invoice_detail.html", context)
+    payable = invoice.kind == Invoice.Kind.INVOICE and invoice.status in Invoice.PAYABLE_STATUSES
+    owed = invoice.balance_due() if payable else 0
+    if payment_form is None and can_write and owed > 0:
+        context["payment_form"] = PaymentForm(None, owed, invoice.currency, timezone.localdate())
+    return render(request, "web/invoice_detail.html", context, status=status)
 
 
 @tenant_required

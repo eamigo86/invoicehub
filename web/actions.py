@@ -9,14 +9,22 @@ from django.core.exceptions import ValidationError
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from billing.models import Invoice
-from billing.services import InvalidTransition, issue_invoice, list_invoices, send_invoice
+from billing.models import Invoice, Payment
+from billing.services import (
+    InvalidTransition,
+    draft_credit_note,
+    issue_invoice,
+    list_invoices,
+    record_payment,
+    send_invoice,
+)
 from tenancy.permissions import Principal
 from web.editor import _go
-from web.forms import SendForm
-from web.views import _writer, tenant_required
+from web.forms import PaymentForm, SendForm
+from web.views import _writer, detail_response, tenant_required
 
 
 def _target(request: HttpRequest, pk: uuid.UUID) -> tuple[Principal, Invoice]:
@@ -30,7 +38,8 @@ def _target(request: HttpRequest, pk: uuid.UUID) -> tuple[Principal, Invoice]:
         The principal and the invoice; an id of another tenant is a 404, a read-only member a 403.
     """
     principal = _writer(request)
-    return principal, get_object_or_404(list_invoices(principal), pk=pk)
+    rows = list_invoices(principal).select_related("customer", "original")
+    return principal, get_object_or_404(rows, pk=pk)
 
 
 def _perform(request: HttpRequest, verb: str, call: Callable[[], Any]) -> Any | None:
@@ -117,3 +126,67 @@ def invoice_send(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
     if sent is not None:
         messages.success(request, "The email was queued.")
     return _detail(request, invoice)
+
+
+@tenant_required
+@require_POST
+def invoice_credit_note(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Draft a credit note for the full amount of an issued invoice.
+
+    Args:
+        request: Current request.
+        pk: Primary key of the invoice to credit.
+
+    Returns:
+        A redirect to the new credit note, where it can be issued, or to the invoice with a
+        message when it cannot be credited.
+    """
+    principal, invoice = _target(request, pk)
+    note = _perform(request, "credited", lambda: draft_credit_note(principal, invoice))
+    if note is None:
+        return _detail(request, invoice)
+    messages.success(request, "The credit note was drafted. Issue it to number it.")
+    return _detail(request, note)
+
+
+@tenant_required
+@require_POST
+def invoice_payment(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Record one payment, allocated to this invoice only.
+
+    Args:
+        request: Current request, which carries the amount, the value date and the reference.
+        pk: Primary key of the invoice.
+
+    Returns:
+        A redirect to the detail page after the payment, the page again with status 422 and
+        the reasons when the input or the service refuses it, or a redirect with a message when
+        the invoice can no longer be paid.
+
+    Raises:
+        Http404: When the invoice no longer exists.
+    """
+    principal, invoice = _target(request, pk)
+    form = PaymentForm(request.POST, invoice.balance_due(), invoice.currency, timezone.localdate())
+    if form.is_valid():
+        data = form.cleaned_data
+        payment = Payment(
+            amount=form.cents,
+            currency=invoice.currency,
+            value_date=data["value_date"],
+            reference=data["reference"],
+        )
+        try:
+            record_payment(principal, payment, [(invoice, form.cents)])
+        except Invoice.DoesNotExist:
+            raise Http404 from None
+        except InvalidTransition as error:
+            messages.error(request, f"The invoice could not be paid: {error}.")
+            return _detail(request, invoice)
+        except ValidationError as error:
+            for message in error.messages:
+                form.add_error(None, message)
+        else:
+            messages.success(request, "The payment was recorded.")
+            return _detail(request, invoice)
+    return detail_response(request, invoice, 422, form)
