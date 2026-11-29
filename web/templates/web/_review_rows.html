@@ -1,0 +1,26 @@
+{% load money %}
+<div class="grid gap-4 sm:grid-cols-2">
+    <div>
+        <h3 class="text-xs font-medium uppercase tracking-wide text-slate-500">Bank transactions</h3>
+        <ul class="mt-2 space-y-2 text-sm">
+            {% for tx in proposal.transactions.all %}
+                <li class="rounded-md border border-slate-200 px-3 py-2">
+                    <p class="flex flex-wrap justify-between gap-2"><span class="font-medium tabular-nums text-slate-900">{{ tx.amount|money:tx.bank_account.currency }}</span><time datetime="{{ tx.value_date|date:'c' }}" class="text-slate-500">{{ tx.value_date|date:"M j, Y" }}</time></p>
+                    <p class="text-slate-700">{{ tx.payer|default:"No payer" }}</p>
+                    <p class="text-slate-500">{{ tx.description }}</p>
+                </li>
+            {% endfor %}
+        </ul>
+    </div>
+    <div>
+        <h3 class="text-xs font-medium uppercase tracking-wide text-slate-500">Invoices</h3>
+        <ul class="mt-2 space-y-2 text-sm">
+            {% for invoice in proposal.invoices.all %}
+                <li class="rounded-md border border-slate-200 px-3 py-2">
+                    <p class="flex flex-wrap justify-between gap-2"><a href="{% url 'web:invoice_detail' invoice.pk %}" class="rounded-md font-medium text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">{{ invoice.reference|default:"Draft" }}</a><span class="tabular-nums text-slate-900">{{ invoice.total|money:invoice.currency }}</span></p>
+                    <p class="text-slate-700">{{ invoice.customer }}</p>
+                </li>
+            {% endfor %}
+        </ul>
+    </div>
+</div>

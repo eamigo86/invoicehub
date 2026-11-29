@@ -1,0 +1,21 @@
+<div id="review-queue" aria-live="polite">
+    {% if fragment %}{% include "web/_messages.html" %}{% endif %}
+    <nav aria-label="Engine status" class="flex flex-wrap gap-1 text-sm font-medium">
+        {% for value, label in filters %}
+            <a href="{% url 'web:review_queue' %}{% if value %}?status={{ value }}{% endif %}" hx-get="{% url 'web:review_queue' %}{% if value %}?status={{ value }}{% endif %}" hx-target="#review-queue" hx-swap="outerHTML" hx-push-url="true"{% if value == status %} aria-current="true"{% endif %} class="rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-indigo-600 aria-[current=true]:bg-indigo-50 aria-[current=true]:text-indigo-700">{{ label }}</a>
+        {% endfor %}
+    </nav>
+    <div class="mt-4 space-y-4">
+        {% for proposal in proposals %}
+            <article class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm" aria-label="Proposal {{ proposal.kind }}">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <p class="text-sm text-slate-600"><a href="{% url 'web:review_proposal' proposal.pk %}" class="rounded-md font-medium text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Score {{ proposal.score|floatformat:2 }}</a> <span class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{{ proposal.get_engine_status_display }}</span> <span class="ml-2 text-slate-500">{{ proposal.kind }}</span></p>
+                    {% include "web/_review_actions.html" with hx=True %}
+                </div>
+                <div class="mt-4">{% include "web/_review_rows.html" %}</div>
+            </article>
+        {% empty %}
+            <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">Nothing is waiting for review</p>
+        {% endfor %}
+    </div>
+</div>

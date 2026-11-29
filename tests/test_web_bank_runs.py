@@ -258,19 +258,6 @@ def test_a_finished_run_stops_polling_and_shows_its_counts(client: Client, statu
     assert ("engine down" in fragment) is (status == "failed")
 
 
-def test_the_run_page_points_to_the_review_queue_as_plain_text(client: Client) -> None:
-    """The review queue does not exist yet, so the page names it without a link.
-
-    Args:
-        client: Django test client fixture.
-    """
-    tenant, _ = signed_in(client)
-    run = make_run(tenant, "completed")
-    body = text(client.get(f"/bank/runs/{run.pk}/"))
-    assert "review queue" in body
-    assert "/review" not in body
-
-
 def test_an_unknown_run_id_is_a_404(client: Client) -> None:
     """An id that matches no run of the tenant is not found.
 

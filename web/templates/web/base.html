@@ -19,7 +19,7 @@
                     <li><a href="{% url 'web:invoices' %}"{% if request.resolver_match.url_name|slice:":7" == "invoice" %} aria-current="page"{% endif %} class="block rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700">Invoices</a></li>
                     <li><a href="{% url 'web:customers' %}"{% if request.resolver_match.url_name|slice:":8" == "customer" %} aria-current="page"{% endif %} class="block rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700">Customers</a></li>
                     <li><a href="{% url 'web:products' %}"{% if request.resolver_match.url_name|slice:":7" == "product" %} aria-current="page"{% endif %} class="block rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700">Products</a></li>
-                    <li><a href="{% url 'web:bank_accounts' %}"{% if request.resolver_match.url_name|slice:":4" == "bank" %} aria-current="page"{% endif %} class="block rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700">Bank</a></li>
+                    <li><a href="{% url 'web:bank_accounts' %}"{% if request.resolver_match.url_name|slice:":4" == "bank" or request.resolver_match.url_name|slice:":6" == "review" %} aria-current="page"{% endif %} class="block rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700">Bank</a></li>
                 </ul>
             </nav>
             <div class="ml-auto flex flex-wrap items-center gap-3 text-sm">
@@ -40,13 +40,7 @@
         </div>
     </header>
     <main id="main" class="mx-auto max-w-6xl px-4 py-8" tabindex="-1">
-        {% if messages %}
-            <ul role="status" class="mb-6 space-y-2">
-                {% for message in messages %}
-                    <li class="rounded-md border px-4 py-3 text-sm {% if message.level_tag == 'error' %}border-red-200 bg-red-50 text-red-800{% elif message.level_tag == 'warning' %}border-amber-200 bg-amber-50 text-amber-800{% elif message.level_tag == 'success' %}border-emerald-200 bg-emerald-50 text-emerald-800{% else %}border-slate-200 bg-white text-slate-700{% endif %}">{{ message }}</li>
-                {% endfor %}
-            </ul>
-        {% endif %}
+        {% include "web/_messages.html" %}
         {% block content %}{% endblock content %}
     </main>
 </body>

@@ -1,0 +1,10 @@
+{% extends "web/base.html" %}
+{% block title %}Review queue{% endblock title %}
+{% block content %}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Review queue</h1>
+        <a href="{% url 'web:bank_runs' %}" class="rounded-md px-3 py-2 text-sm text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Reconciliation runs</a>
+    </div>
+    <p class="mt-2 text-sm text-slate-600">Matches that wait for your decision. Accepting records the bank payments; rejecting frees the transactions and invoices for the next run.</p>
+    <div class="mt-6">{% include "web/_review_queue.html" %}</div>
+{% endblock content %}
