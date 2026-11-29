@@ -23,6 +23,7 @@ from billing.models import (
     TaxRate,
 )
 from billing.services import (
+    CurrencyTotal,
     DraftLine,
     delete_customer,
     delete_draft,
@@ -30,6 +31,7 @@ from billing.services import (
     delete_series,
     delete_tax_rate,
     draft_credit_note,
+    invoice_summary,
     issue_invoice,
     list_customers,
     list_invoices,
@@ -61,6 +63,7 @@ from reconciliation.services import (
     list_match_proposals,
     list_reconciliation_runs,
     reassign_proposal,
+    reconciliation_summary,
     reject_proposal,
     run_reconciliation,
     save_bank_account,
@@ -1098,3 +1101,44 @@ def test_b_cannot_list_the_runs_and_proposals_of_a(tenants: tuple[Tenant, Tenant
         with tenant_context(tenant.pk):
             assert list(list_match_proposals(owner_of(tenant))) == [proposal]
             assert list(list_reconciliation_runs(owner_of(tenant))) == [proposal.run]
+
+
+def test_the_summaries_of_a_and_b_only_count_their_own_rows(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """Each tenant's dashboard numbers cover its own invoices and proposals, never the other's.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    complete_issuer(a, b)
+    for tenant, cents in ((a, 1000), (b, 70000)):
+        with tenant_context(tenant.pk):
+            customer = Customer.objects.create(name=f"{tenant.name} client")
+            issued_invoice(owner_of(tenant), customer, cents)
+            propose("1-1", [], [])
+            if tenant is b:
+                propose("1-1", [], [])
+    for tenant, cents, pending in ((a, 1000, 1), (b, 70000, 2)):
+        with tenant_context(tenant.pk):
+            assert invoice_summary(owner_of(tenant)).open == [CurrencyTotal("USD", 1, cents)]
+            summary = reconciliation_summary(owner_of(tenant))
+            assert summary.pending_proposals == pending
+            assert summary.last_run is not None
+
+
+def test_a_principal_of_a_cannot_summarize_while_b_is_current(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """A principal of A is refused both summaries under B, even holding every permission.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(b.pk):
+        with pytest.raises(PermissionDenied):
+            invoice_summary(owner_of(a))
+        with pytest.raises(PermissionDenied):
+            reconciliation_summary(owner_of(a))

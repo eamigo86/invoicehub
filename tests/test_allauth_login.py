@@ -17,7 +17,7 @@ pytestmark = pytest.mark.django_db
 
 EMAIL = "ann@example.com"
 PASSWORD = "S3cure-passw0rd!"
-LOGIN_TARGET = "/tenants/"
+LOGIN_TARGET = "/"
 
 
 class RecordingBackend(BaseEmailBackend):

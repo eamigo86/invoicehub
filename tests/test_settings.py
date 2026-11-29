@@ -12,7 +12,7 @@ DUMP = (
     "print(json.dumps({'db': settings.DATABASES['default'], 'debug': settings.DEBUG, "
     "'role': settings.DATABASE_APP_ROLE, 'tz': settings.TIME_ZONE, 'tzon': settings.USE_TZ, "
     "'user_model': settings.AUTH_USER_MODEL, 'mailers': settings.MAILERS, "
-    "'graphiql': settings.GRAPHIQL_TOKEN}, default=str))"
+    "'graphiql': settings.GRAPHIQL_TOKEN, 'static': settings.STATICFILES_DIRS}, default=str))"
 )
 
 
@@ -116,3 +116,18 @@ def test_env_file_override_is_read(tmp_path: Path) -> None:
     data = json.loads(result.stdout)
     assert data["db"]["HOST"] == "filehost"
     assert data["debug"] is True
+
+
+def test_the_built_css_directory_is_served_only_when_it_exists(tmp_path: Path) -> None:
+    """The image-built CSS directory joins STATICFILES_DIRS when present, so local runs skip it.
+
+    Args:
+        tmp_path: Temporary directory standing in for the directory of the image.
+    """
+    base = {"SECRET_KEY": "k", "DATABASE_URL": "postgres://u:p@h:1/d"}
+    absent = run_settings({**base, "BUILT_STATIC_DIR": str(tmp_path / "missing")})
+    present = run_settings({**base, "BUILT_STATIC_DIR": str(tmp_path)})
+    assert absent.returncode == 0, absent.stderr
+    assert present.returncode == 0, present.stderr
+    assert json.loads(absent.stdout)["static"] == [str(ROOT / "static")]
+    assert json.loads(present.stdout)["static"] == [str(ROOT / "static"), str(tmp_path)]

@@ -20,9 +20,11 @@ RUN set -eu; \
     echo "${sha}  /usr/local/bin/tailwindcss" | sha256sum -c -; \
     chmod +x /usr/local/bin/tailwindcss
 WORKDIR /src
+# Tailwind reads the classes from the templates, so they are copied with their directories.
 COPY static/src static/src
-COPY . .
-RUN tailwindcss -i static/src/input.css -o static/css/app.css --minify
+COPY templates templates
+COPY web/templates web/templates
+RUN tailwindcss -i static/src/input.css -o /opt/invoicehub-static/css/app.css --minify
 
 # ---- Runtime ----
 FROM python:3.13-slim-bookworm AS runtime
@@ -42,7 +44,9 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-dev
 RUN useradd --create-home --uid 1000 app
 COPY . .
-COPY --from=tailwind /src/static/css/app.css static/css/app.css
+# Outside /app on purpose: Compose bind-mounts the repository over /app. Django serves it
+# through STATICFILES_DIRS, see BUILT_STATIC_DIR in the settings.
+COPY --from=tailwind /opt/invoicehub-static /opt/invoicehub-static
 USER app
 ENV PORT=8000
 EXPOSE 8000

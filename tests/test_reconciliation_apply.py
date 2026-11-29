@@ -1,14 +1,16 @@
 """Applying proposals: bank payments created by auto matches and by the shared helper."""
 
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 
 from billing import services as billing_services
 from billing.models import AuditEvent, Customer, Invoice, Payment
@@ -92,6 +94,9 @@ def propose(
 def due_invoice(writer: Principal, customer: Customer, cents: int, days: int) -> Invoice:
     """Draft and issue an invoice that falls due a given number of days from today.
 
+    Today is the calendar day of the tenant, the one the services compare due dates with; the
+    process date can already be the next or the previous day.
+
     Args:
         writer: Principal allowed to write invoices.
         customer: Customer to invoice.
@@ -101,9 +106,10 @@ def due_invoice(writer: Principal, customer: Customer, cents: int, days: int) ->
     Returns:
         The issued invoice.
     """
+    today = timezone.localdate(timezone=ZoneInfo(customer.tenant.timezone))
     draft = save_draft(
         writer,
-        Invoice(customer=customer, due_date=date.today() + timedelta(days=days)),
+        Invoice(customer=customer, due_date=today + timedelta(days=days)),
         [DraftLine("Widget", Decimal(1), cents)],
     )
     return issue_invoice(writer, draft)

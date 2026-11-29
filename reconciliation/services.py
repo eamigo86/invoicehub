@@ -7,6 +7,7 @@ of another tenant is not found.
 
 import hashlib
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from django.core.exceptions import ValidationError
@@ -70,6 +71,37 @@ def list_match_proposals(principal: Principal | None) -> QuerySet[MatchProposal]
     """
     require_permission(principal, Permission.INVOICES_READ)
     return MatchProposal.objects.all()
+
+
+@dataclass(frozen=True)
+class ReconciliationSummary:
+    """What the reconciliation queue of the current tenant looks like right now.
+
+    Attributes:
+        pending_proposals: Number of match proposals waiting for review.
+        last_run: The most recently created run, or None when none exists.
+    """
+
+    pending_proposals: int
+    last_run: ReconciliationRun | None
+
+
+def reconciliation_summary(principal: Principal | None) -> ReconciliationSummary:
+    """Summarize the review queue and the latest run of the current tenant.
+
+    Reading needs the invoice read permission, since there is no reconciliation read
+    permission.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        The number of pending proposals and the latest run.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    pending = MatchProposal.objects.filter(state=MatchProposal.State.PENDING).count()
+    last_run = ReconciliationRun.objects.order_by("-created_at").first()
+    return ReconciliationSummary(pending, last_run)
 
 
 @transaction.atomic

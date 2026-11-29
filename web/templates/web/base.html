@@ -1,0 +1,48 @@
+{% load static %}<!doctype html>
+<html lang="en" class="h-full bg-slate-50">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Dashboard{% endblock title %} | InvoiceHub</title>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}">
+    <script src="{% static 'vendor/htmx.min.js' %}" defer></script>
+</head>
+<body class="min-h-full text-slate-800 antialiased" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+    <a href="#main" class="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-10 focus:rounded-md focus:bg-white focus:px-4 focus:py-2 focus:text-indigo-700 focus:shadow">Skip to content</a>
+    <header class="border-b border-slate-200 bg-white">
+        <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
+            <a href="{% url 'web:dashboard' %}" class="rounded-md text-lg font-semibold tracking-tight text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">InvoiceHub</a>
+            <nav aria-label="Primary" class="order-last w-full sm:order-none sm:w-auto">
+                <ul class="flex flex-wrap gap-1 text-sm font-medium">
+                    <li><a href="{% url 'web:dashboard' %}"{% if request.resolver_match.url_name == "dashboard" %} aria-current="page"{% endif %} class="block rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-700">Dashboard</a></li>
+                </ul>
+            </nav>
+            <div class="ml-auto flex flex-wrap items-center gap-3 text-sm">
+                {% if active_tenant %}
+                    <span class="font-medium text-slate-900">{{ active_tenant.name }}</span>
+                    <a href="{% url 'tenancy:list' %}?next={{ request.get_full_path|urlencode }}" class="rounded-md px-2 py-1 text-indigo-700 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Switch company</a>
+                {% endif %}
+                <details class="relative">
+                    <summary class="cursor-pointer list-none rounded-md px-2 py-1 text-slate-600 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">{{ user.email }}</summary>
+                    <div class="absolute right-0 z-10 mt-2 w-44 rounded-md border border-slate-200 bg-white p-1 shadow-lg">
+                        <form method="post" action="{% url 'account_logout' %}">
+                            {% csrf_token %}
+                            <button type="submit" class="w-full rounded px-3 py-2 text-left text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-600">Sign out</button>
+                        </form>
+                    </div>
+                </details>
+            </div>
+        </div>
+    </header>
+    <main id="main" class="mx-auto max-w-6xl px-4 py-8" tabindex="-1">
+        {% if messages %}
+            <ul role="status" class="mb-6 space-y-2">
+                {% for message in messages %}
+                    <li class="rounded-md border px-4 py-3 text-sm {% if message.level_tag == 'error' %}border-red-200 bg-red-50 text-red-800{% elif message.level_tag == 'warning' %}border-amber-200 bg-amber-50 text-amber-800{% elif message.level_tag == 'success' %}border-emerald-200 bg-emerald-50 text-emerald-800{% else %}border-slate-200 bg-white text-slate-700{% endif %}">{{ message }}</li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+        {% block content %}{% endblock content %}
+    </main>
+</body>
+</html>

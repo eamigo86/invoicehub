@@ -44,7 +44,7 @@ def signed_in(request: HttpRequest) -> User:
 
 
 def redirect_after(request: HttpRequest) -> HttpResponseRedirect:
-    """Redirect to the safe next URL, or back to the page.
+    """Redirect to the safe next URL, or to the dashboard.
 
     Args:
         request: Current request.
@@ -52,7 +52,7 @@ def redirect_after(request: HttpRequest) -> HttpResponseRedirect:
     Returns:
         The redirect response.
     """
-    return redirect(safe_next(request) or "tenancy:list")
+    return redirect(safe_next(request) or "web:dashboard")
 
 
 @login_required
@@ -63,7 +63,7 @@ def tenant_list(request: HttpRequest) -> HttpResponse:
         request: Current request of a signed in user.
 
     Returns:
-        The page, or a redirect after a company was created.
+        The page, or a redirect to the dashboard after a company was created.
     """
     form = CompanyForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
@@ -89,7 +89,7 @@ def tenant_select(request: HttpRequest, tenant_id: uuid.UUID) -> HttpResponse:
         tenant_id: Tenant to switch to.
 
     Returns:
-        A redirect to the safe next URL or back to the page.
+        A redirect to the safe next URL or to the dashboard.
     """
     select_tenant(request.session, signed_in(request), tenant_id)
     return redirect_after(request)

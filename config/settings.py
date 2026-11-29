@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     "reconciliation",
     "assistant",
     "api",
+    "web",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -83,8 +84,7 @@ ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*", "password1*", "password2*"]
 ACCOUNT_EMAIL_VERIFICATION = "mandatory"
 ACCOUNT_UNIQUE_EMAIL = True
-# Interim target until the tenant selection page exists.
-LOGIN_REDIRECT_URL = "tenancy:list"
+LOGIN_REDIRECT_URL = "web:dashboard"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -111,6 +111,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "core.context_processors.allauth_unfold_context",
+                "web.context_processors.active_tenant",
             ],
         },
     },
@@ -131,7 +132,11 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
-STATICFILES_DIRS = [BASE_DIR / "static"]
+# The Docker image builds the Tailwind CSS into this directory, outside /app so that the Compose
+# bind mount of the repository does not hide it. It exists only inside the image; local runs
+# without Docker skip it and use a static/css/app.css built by hand.
+BUILT_STATIC_DIR = Path(env("BUILT_STATIC_DIR", default="/opt/invoicehub-static"))
+STATICFILES_DIRS = [BASE_DIR / "static", *([BUILT_STATIC_DIR] if BUILT_STATIC_DIR.is_dir() else [])]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 # Uploaded and generated files (invoice PDFs). Local disk for now; GCS comes with the infra slice.

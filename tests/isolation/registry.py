@@ -523,12 +523,12 @@ def project_url_names(
 
 
 URL_ISOLATION_CASES: frozenset[str] = frozenset(
-    {"tenancy:list", "tenancy:select", "api:graphql", "api:graphiql"}
+    {"tenancy:list", "tenancy:select", "api:graphql", "api:graphiql", "web:dashboard"}
 )
 """Names of the project URLs that have isolation cases; add every new project URL name here.
 
 The cases for the tenancy URLs are in test_tenant_selection, those of api:graphql and
-api:graphiql in test_graphql."""
+api:graphiql in test_graphql, and the web dashboard in test_web."""
 
 
 def project_service_functions(
@@ -580,6 +580,7 @@ def service_functions(module_name: str) -> list[str]:
 SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
     {
         "billing.services.list_invoices",
+        "billing.services.invoice_summary",
         "billing.services.list_customers",
         "billing.services.list_products",
         "billing.services.list_payments",
@@ -610,6 +611,7 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
         "reconciliation.services.undo_proposal",
         "reconciliation.services.list_reconciliation_runs",
         "reconciliation.services.list_match_proposals",
+        "reconciliation.services.reconciliation_summary",
     }
 )
 """Dotted names of the service functions that have isolation cases; add every new one here.
