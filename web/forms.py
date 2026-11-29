@@ -1,10 +1,12 @@
 """Forms of the tenant UI. They parse and validate input; the services decide and persist."""
 
+import re
 from decimal import Decimal
 from typing import Any
 
 from django import forms
 from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db.models import QuerySet
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
@@ -362,3 +364,44 @@ def silence(*checked: forms.Form) -> None:
     for form in checked:
         form.full_clean()
         form._errors = ErrorDict()  # type: ignore[attr-defined]
+
+
+class SendForm(forms.Form):
+    """Ask for the addresses an invoice is emailed to, with the key that makes a send happen once.
+
+    The key is rendered fresh with every page, so a double submit repeats it and the service
+    sends once.
+    """
+
+    key = forms.CharField(max_length=100)
+    recipients = forms.CharField(label="Recipients")
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Style the recipients field like the other controls.
+
+        Args:
+            *args: Positional arguments of Form.
+            **kwargs: Keyword arguments of Form.
+        """
+        super().__init__(*args, **kwargs)
+        self.fields["recipients"].widget.attrs["class"] = CONTROL
+
+    def clean_recipients(self) -> list[str]:
+        """Split the typed text into distinct, valid addresses.
+
+        Returns:
+            The addresses in the order they were typed, each once.
+
+        Raises:
+            ValidationError: When no address was typed or an address is not valid.
+        """
+        typed = re.split(r"[\s,;]+", self.cleaned_data["recipients"])
+        addresses = list(dict.fromkeys(address for address in typed if address))
+        if not addresses:
+            raise ValidationError("Enter at least one email address.")
+        for address in addresses:
+            try:
+                validate_email(address)
+            except ValidationError:
+                raise ValidationError(f"{address} is not a valid email address.") from None
+        return addresses

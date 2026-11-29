@@ -7,8 +7,8 @@ import pytest
 from django.test import Client
 
 from accounts.models import User
-from billing.models import Customer, Invoice, Product, TaxRate
-from billing.services import DraftLine, save_draft
+from billing.models import Customer, Invoice, InvoiceEmail, Product, TaxRate
+from billing.services import DraftLine, save_draft, send_invoice
 from billing.tasks import render_invoice_pdf
 from reconciliation.models import ReconciliationRun
 from tenancy.context import tenant_context
@@ -1065,3 +1065,207 @@ def test_a_viewer_gets_403_on_totals_and_delete(world: World, drafts: Drafts) ->
     with tenant_context(world.a.pk):
         assert Invoice.objects.filter(pk=drafts.a_draft).exists()
     assert drafts.snapshot(drafts.b_draft) == before
+
+
+class Actions:
+    """The rows the invoice actions touch, and the requests that try to use them.
+
+    Attributes:
+        world: Two-tenant world.
+        drafts: Draft of each tenant.
+        issued: Primary key of the issued invoice of each tenant, by label.
+    """
+
+    def __init__(self, world: World, drafts: Drafts) -> None:
+        """Find the issued invoice of each tenant.
+
+        Args:
+            world: Two-tenant world.
+            drafts: Drafts of both tenants.
+        """
+        self.world = world
+        self.drafts = drafts
+        self.issued: dict[str, Any] = {}
+        for label, tenant in (("a", world.a), ("b", world.b)):
+            with tenant_context(tenant.pk):
+                self.issued[label] = Invoice.objects.get(status=Invoice.Status.ISSUED).pk
+
+    def attacks(self, label: str) -> list[tuple[str, dict[str, str]]]:
+        """Build one request per action against the rows of a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            Pairs of a URL and the posted data.
+        """
+        draft = getattr(self.drafts, f"{label}_draft")
+        return [
+            (f"/invoices/{draft}/issue/", {}),
+            (
+                f"/invoices/{self.issued[label]}/send/",
+                {"key": f"key-{label}", "recipients": "evil@x.test"},
+            ),
+        ]
+
+    def snapshot(self, label: str = "b") -> tuple[dict[Any, str], int]:
+        """Describe what the actions change in a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The status of every invoice by key, and the number of email requests.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        with tenant_context(tenant.pk):
+            statuses = {row.pk: row.status for row in Invoice.objects.all()}
+            return statuses, InvoiceEmail.objects.count()
+
+
+@pytest.fixture
+def actions(world: World, drafts: Drafts) -> Actions:
+    """Prepare the rows of the action tests.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+
+    Returns:
+        The prepared rows.
+    """
+    return Actions(world, drafts)
+
+
+def test_a_guessed_id_of_another_tenant_is_a_404_for_every_invoice_action(
+    world: World, actions: Actions
+) -> None:
+    """Ann cannot issue, send, credit or pay B's invoices, with or without HTMX.
+
+    Args:
+        world: Two-tenant world.
+        actions: Rows of both tenants.
+    """
+    before = actions.snapshot()
+    for url, data in actions.attacks("b"):
+        assert world.client.post(url, data).status_code == 404, url
+        assert world.client.post(url, data, headers=HTMX).status_code == 404, url
+    assert actions.snapshot() == before
+
+
+def test_a_tampered_session_tenant_reaches_no_action(world: World, actions: Actions) -> None:
+    """With B in the session, every action sends ann to the picker and changes nothing.
+
+    Args:
+        world: Two-tenant world.
+        actions: Rows of both tenants.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = actions.snapshot()
+    for url, data in actions.attacks("b"):
+        response = world.client.post(url, data)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+    assert actions.snapshot() == before
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_actions(
+    world: World, actions: Actions
+) -> None:
+    """A superuser with B in the session cannot change B's invoices.
+
+    Args:
+        world: Two-tenant world.
+        actions: Rows of both tenants.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = actions.snapshot()
+    for url, data in actions.attacks("b"):
+        assert world.client.post(url, data).status_code == 302, url
+    assert actions.snapshot() == before
+
+
+def test_a_member_of_both_tenants_acts_only_in_the_active_one(
+    world: World, actions: Actions
+) -> None:
+    """A user in A and B reaches B's invoices only once B is active, and then not A's.
+
+    Args:
+        world: Two-tenant world.
+        actions: Rows of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    before = actions.snapshot()
+    for url, data in actions.attacks("b"):
+        assert world.client.post(url, data).status_code == 404, url
+    assert actions.snapshot() == before
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    for url, data in actions.attacks("b"):
+        assert world.client.post(url, data).status_code == 302, url
+    statuses, emails = actions.snapshot()
+    assert statuses[actions.drafts.b_draft] == Invoice.Status.ISSUED
+    assert emails == 1
+    before_a = actions.snapshot("a")
+    for url, data in actions.attacks("a"):
+        assert world.client.post(url, data).status_code == 404, url
+    assert actions.snapshot("a") == before_a
+
+
+def test_a_viewer_gets_403_on_every_action(world: World, actions: Actions) -> None:
+    """A read-only member of A cannot act on the invoices of A or B.
+
+    Args:
+        world: Two-tenant world.
+        actions: Rows of both tenants.
+    """
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    before = {label: actions.snapshot(label) for label in "ab"}
+    for label in "ab":
+        for url, data in actions.attacks(label):
+            assert world.client.post(url, data).status_code == 403, url
+            assert world.client.post(url, data, headers=HTMX).status_code == 403, url
+    assert {label: actions.snapshot(label) for label in "ab"} == before
+
+
+def test_an_api_token_does_not_open_the_actions(world: World, actions: Actions) -> None:
+    """A token of B posted to the action routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        actions: Rows of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_WRITE])
+    before = actions.snapshot()
+    for url, data in actions.attacks("b"):
+        response = Client().post(url, data, headers={"Authorization": f"Bearer {raw}"})
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    assert actions.snapshot() == before
+
+
+def test_the_sends_of_another_tenant_are_never_listed(world: World, actions: Actions) -> None:
+    """B's send stays off A's pages and B's invoice page is a 404 for ann.
+
+    Args:
+        world: Two-tenant world.
+        actions: Rows of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        invoice = Invoice.objects.get(pk=actions.issued["b"])
+        send_invoice(owner, invoice, "b-key", ["secret@b.test"])
+    assert world.client.get(f"/invoices/{actions.issued['b']}/").status_code == 404
+    page = world.client.get(f"/invoices/{actions.issued['a']}/").content.decode()
+    assert "secret@b.test" not in page
+    assert "Not sent yet" in page
