@@ -4,6 +4,6 @@
     <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Reconciliation run</h1>
     <div class="mt-4">{% include "web/_auto_apply_note.html" %}</div>
     <div class="mt-6">{% include "web/_run_status.html" %}</div>
-    <p class="mt-6 text-sm text-slate-600">Matches that need a decision wait in the review queue, which is not available yet.</p>
+    <p class="mt-6 text-sm text-slate-600">Matches that need a decision wait in the <a href="{% url 'web:review_queue' %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">review queue</a>.</p>
     <p class="mt-4 text-sm"><a href="{% url 'web:bank_runs' %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">All runs</a></p>
 {% endblock content %}

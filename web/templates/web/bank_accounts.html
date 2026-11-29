@@ -4,6 +4,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
         <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Bank accounts</h1>
         <a href="{% url 'web:bank_runs' %}" class="rounded-md px-3 py-2 text-sm text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Reconciliation runs</a>
+        <a href="{% url 'web:review_queue' %}" class="rounded-md px-3 py-2 text-sm text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Review queue</a>
         {% if can_write %}
             <a href="{% url 'web:bank_account_new' %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">New bank account</a>
         {% endif %}

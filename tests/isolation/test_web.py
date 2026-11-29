@@ -11,12 +11,20 @@ from accounts.models import User
 from billing.models import Customer, Invoice, InvoiceEmail, Payment, Product, TaxRate
 from billing.services import DraftLine, save_draft, send_invoice
 from billing.tasks import render_invoice_pdf
-from reconciliation.models import BankAccount, BankStatementImport, ReconciliationRun
+from reconciliation.models import (
+    BankAccount,
+    BankStatementImport,
+    MatchProposal,
+    ReconciliationRun,
+)
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant, TenantModel
 from tenancy.permissions import Permission, Principal
 from tenancy.tokens import issue_token
 from tests.test_payments import issued_invoice
+from tests.test_reconciliation_apply import propose
+from tests.test_reconciliation_engine import make_tx
+from tests.test_reconciliation_models import make_account
 from tests.test_web_invoice_editor import line, payload
 
 pytestmark = [pytest.mark.isolation, pytest.mark.django_db(transaction=True)]
@@ -1784,3 +1792,281 @@ def test_an_api_token_does_not_open_the_run_pages(world: World, runs: Runs) -> N
     assert response.status_code == 302
     assert response.headers["Location"].startswith("/accounts/login/")
     assert runs.count() == before
+
+
+REVIEW = "/bank/review/"
+
+
+class Review:
+    """The proposals of each tenant and the requests that try to reach B's.
+
+    Attributes:
+        world: Two-tenant world.
+        proposals: Primary key of the first pending proposal of each tenant, by label.
+    """
+
+    def __init__(self, world: World) -> None:
+        """Create a pending proposal with a recognizable payer in each tenant.
+
+        Args:
+            world: Two-tenant world.
+        """
+        self.world = world
+        self.proposals: dict[str, Any] = {
+            "a": self.new("a"),
+            "b": self.new("b"),
+        }
+
+    def new(self, label: str) -> Any:
+        """Create one more pending proposal, with its invoice and transaction, in a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The primary key of the proposal.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        with tenant_context(tenant.pk):
+            principal = Principal(tenant.pk, frozenset(Permission))
+            invoice = issued_invoice(principal, Customer.objects.create(name="Payer"), 5000)
+            number = MatchProposal.objects.count()
+            account = make_account(f"{label}{number}")
+            payer = "Alpha Payer" if label == "a" else "Secret Payer"
+            tx = make_tx(account, 5000, "Remittance", payer, format(number, "x"))
+            return propose("1:1", [tx], [invoice], None, "suggested").pk
+
+    def reads(self, label: str, pk: Any = None) -> list[str]:
+        """List the pages that show a proposal of a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+            pk: Proposal to name, the first one of the tenant by default.
+
+        Returns:
+            URL paths to GET, the queue first.
+        """
+        return [REVIEW, f"{REVIEW}{pk or self.proposals[label]}/"]
+
+    def writes(self, label: str, pk: Any = None) -> list[tuple[str, dict[str, Any]]]:
+        """List the actions on a proposal of a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+            pk: Proposal to name, the first one of the tenant by default.
+
+        Returns:
+            Pairs of URL path and posted data.
+        """
+        key = pk or self.proposals[label]
+        return [(f"{REVIEW}{key}/accept/", {}), (f"{REVIEW}{key}/reject/", {})]
+
+    def snapshot(self, label: str = "b") -> tuple[Any, ...]:
+        """Capture what an action on a proposal could change in a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The states of the proposals, the payment count and the invoice statuses.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        with tenant_context(tenant.pk):
+            return (
+                sorted(MatchProposal.objects.values_list("pk", "state", "kind")),
+                Payment.objects.count(),
+                sorted(Invoice.objects.values_list("pk", "status")),
+            )
+
+
+@pytest.fixture
+def review(world: World) -> Review:
+    """Prepare the proposals of both tenants.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The prepared rows.
+    """
+    return Review(world)
+
+
+def test_the_queue_shows_only_the_active_tenants_proposals(world: World, review: Review) -> None:
+    """Ann sees A's pending proposal and nothing of B's, on the queue and the page.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    body = world.client.get(REVIEW).content.decode()
+    assert "Alpha Payer" in body
+    assert "Secret Payer" not in body
+    assert str(review.proposals["b"]) not in body
+    page = world.client.get(f"{REVIEW}{review.proposals['a']}/").content.decode()
+    assert "Alpha Payer" in page
+    assert "Secret" not in page
+
+
+def test_a_guessed_proposal_id_of_another_tenant_is_a_404_on_every_route(
+    world: World, review: Review
+) -> None:
+    """Ann cannot open, accept or reject B's proposal by its id; her own ids answer.
+
+    Her own ids answer first, so the 404s come from the tenant scoping and not from a
+    missing route.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    assert world.client.get(review.reads("a")[1]).status_code == 200
+    for action, data in (url for url in review.writes("a", review.new("a"))):
+        assert world.client.post(action, data).status_code == 302, action
+    for action, data in review.writes("a", review.new("a")):
+        assert world.client.post(action, data, headers=HTMX).status_code == 200, action
+    before = review.snapshot()
+    assert world.client.get(review.reads("b")[1]).status_code == 404
+    for url, data in review.writes("b"):
+        assert world.client.post(url, data).status_code == 404, url
+        assert world.client.post(url, data, headers=HTMX).status_code == 404, url
+    assert review.snapshot() == before
+
+
+def test_a_posted_tenant_never_moves_a_decision_to_b(world: World, review: Review) -> None:
+    """A decision by ann lands in A, whatever tenant or proposal the form names.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    before = review.snapshot()
+    other = {"tenant": str(world.b.pk), "tenant_id": str(world.b.pk), "proposal": "x"}
+    url = f"{REVIEW}{review.proposals['a']}/accept/"
+    assert world.client.post(url, other).status_code == 302
+    assert review.snapshot() == before
+    assert review.snapshot("a")[0][0][1] == "applied"
+
+
+def test_a_tampered_session_tenant_reaches_no_review_page(world: World, review: Review) -> None:
+    """With B in the session, every review route sends ann to the picker and decides nothing.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = review.snapshot()
+    for url in review.reads("b"):
+        response = world.client.get(url)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+        assert "Secret Payer" not in response.content.decode()
+    for url, data in review.writes("b"):
+        response = world.client.post(url, data)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+    assert review.snapshot() == before
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_review_pages(
+    world: World, review: Review
+) -> None:
+    """A superuser with B in the session can neither read B's proposals nor decide them.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = review.snapshot()
+    for url in review.reads("b"):
+        assert world.client.get(url).status_code == 302, url
+    for url, data in review.writes("b"):
+        assert world.client.post(url, data).status_code == 302, url
+    assert review.snapshot() == before
+
+
+def test_a_member_of_both_tenants_decides_only_in_the_active_one(
+    world: World, review: Review
+) -> None:
+    """A user in A and B reaches B's proposals only once B is active, and then not A's.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    before_b = review.snapshot()
+    assert world.client.get(review.reads("b")[1]).status_code == 404
+    for url, data in review.writes("b"):
+        assert world.client.post(url, data).status_code == 404, url
+    assert review.snapshot() == before_b
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    before_a = review.snapshot("a")
+    assert world.client.get(review.reads("b")[1]).status_code == 200
+    assert world.client.get(review.reads("a")[1]).status_code == 404
+    for url, data in review.writes("a"):
+        assert world.client.post(url, data).status_code == 404, url
+    assert review.snapshot("a") == before_a
+    assert world.client.post(review.writes("b")[0][0]).status_code == 302
+    assert review.snapshot("b") != before_b
+    assert review.snapshot("a") == before_a
+
+
+def test_a_viewer_reads_the_queue_and_gets_403_on_every_decision(
+    world: World, review: Review
+) -> None:
+    """A read-only member of A reads A's proposals, never B's, and decides nothing anywhere.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    assert world.client.get(REVIEW).status_code == 200
+    assert world.client.get(review.reads("a")[1]).status_code == 200
+    assert world.client.get(review.reads("b")[1]).status_code == 404
+    before = {label: review.snapshot(label) for label in "ab"}
+    for label in "ab":
+        for url, data in review.writes(label):
+            assert world.client.post(url, data).status_code == 403, url
+            assert world.client.post(url, data, headers=HTMX).status_code == 403, url
+    assert {label: review.snapshot(label) for label in "ab"} == before
+
+
+def test_an_api_token_does_not_open_the_review_pages(world: World, review: Review) -> None:
+    """A token of B sent to the review routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        scopes: list[str] = [
+            Permission.INVOICES_READ,
+            Permission.INVOICES_WRITE,
+            Permission.RECONCILIATION_WRITE,
+        ]
+        _, raw = issue_token(owner, "web", scopes)
+    headers = {"Authorization": f"Bearer {raw}"}
+    before = review.snapshot()
+    for url in review.reads("b"):
+        response = Client().get(url, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    for url, data in review.writes("b"):
+        response = Client().post(url, data, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    assert review.snapshot() == before

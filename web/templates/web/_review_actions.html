@@ -1,0 +1,15 @@
+{# Decision buttons of a proposal. Expects proposal, can_act and, in the queue, hx and status. #}
+{% if can_act and proposal.state == "pending" %}
+    <div class="flex flex-wrap gap-2">
+        <form method="post" action="{% url 'web:review_accept' proposal.pk %}"{% if hx %} hx-post="{% url 'web:review_accept' proposal.pk %}" hx-target="#review-queue" hx-swap="outerHTML"{% endif %}>
+            {% csrf_token %}
+            <input type="hidden" name="status" value="{{ status }}">
+            <button type="submit" class="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Accept<span class="sr-only"> proposal</span></button>
+        </form>
+        <form method="post" action="{% url 'web:review_reject' proposal.pk %}"{% if hx %} hx-post="{% url 'web:review_reject' proposal.pk %}" hx-target="#review-queue" hx-swap="outerHTML"{% endif %}>
+            {% csrf_token %}
+            <input type="hidden" name="status" value="{{ status }}">
+            <button type="submit" class="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Reject<span class="sr-only"> proposal</span></button>
+        </form>
+    </div>
+{% endif %}

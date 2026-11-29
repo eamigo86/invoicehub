@@ -1,0 +1,36 @@
+{% extends "web/base.html" %}
+{% load money %}
+{% block title %}Match proposal{% endblock title %}
+{% block content %}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Match proposal</h1>
+        {% include "web/_review_actions.html" %}
+    </div>
+    <dl class="mt-6 grid gap-4 text-sm sm:grid-cols-4">
+        <div><dt class="text-slate-500">State</dt><dd class="mt-1 font-medium text-slate-900">{{ proposal.get_state_display }}</dd></div>
+        <div><dt class="text-slate-500">Engine status</dt><dd class="mt-1 font-medium text-slate-900">{{ proposal.get_engine_status_display }} ({{ proposal.kind }})</dd></div>
+        <div><dt class="text-slate-500">Score</dt><dd class="mt-1 font-medium tabular-nums text-slate-900">{{ proposal.score|floatformat:2 }}</dd></div>
+        <div><dt class="text-slate-500">Residual</dt><dd class="mt-1 font-medium tabular-nums text-slate-900">{{ proposal.residual|money:currency }}</dd></div>
+    </dl>
+    <p class="mt-4 text-sm text-slate-600">
+        {% if proposal.state == "pending" %}No decision yet.{% else %}Decided by {{ proposal.decided_by.email|default:"System" }}{% if proposal.decided_at %} on <time datetime="{{ proposal.decided_at|date:'c' }}">{{ proposal.decided_at|date:"M j, Y H:i T" }}</time>{% endif %}.{% endif %}
+    </p>
+    <section aria-labelledby="breakdown-title" class="mt-6">
+        <h2 id="breakdown-title" class="text-lg font-semibold text-slate-900">Score breakdown</h2>
+        <dl class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {% for label, value in parts %}
+                <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                    <dt class="text-xs text-slate-500">{{ label }}</dt>
+                    <dd class="mt-1 text-xl font-semibold tabular-nums text-slate-900">{{ value }}</dd>
+                </div>
+            {% empty %}
+                <p class="text-sm text-slate-500">The engine gave no breakdown.</p>
+            {% endfor %}
+        </dl>
+    </section>
+    <section aria-labelledby="rows-title" class="mt-6">
+        <h2 id="rows-title" class="text-lg font-semibold text-slate-900">Matched rows</h2>
+        <div class="mt-3">{% include "web/_review_rows.html" %}</div>
+    </section>
+    <p class="mt-6 text-sm"><a href="{% url 'web:review_queue' %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Back to the review queue</a></p>
+{% endblock content %}
