@@ -40,6 +40,7 @@ class Tenant(PostalAddress):
     created_at = models.DateTimeField(auto_now_add=True)
     legal_name = models.CharField(max_length=200, blank=True)
     ein = models.CharField(
+        "EIN",
         max_length=10,
         blank=True,
         validators=[RegexValidator(r"^\d{2}-\d{7}$", "Enter an EIN as NN-NNNNNNN.")],

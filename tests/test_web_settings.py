@@ -175,6 +175,19 @@ def test_the_issuer_form_shows_the_current_details(client: Client) -> None:
     assert 'name="name"' not in body
 
 
+def test_the_issuer_form_labels_read_well(client: Client) -> None:
+    """The EIN, the address lines and the currencies show readable labels.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    body = text(client.get("/settings/"))
+    assert "EIN" in body
+    assert "Address line 1" in body
+    assert ">USD</option>" in body
+
+
 def test_the_issuer_details_are_saved_through_the_service(client: Client) -> None:
     """A valid form stores every issuer field and goes back to the page with a message.
 

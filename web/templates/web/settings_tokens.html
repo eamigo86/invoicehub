@@ -27,8 +27,8 @@
                             <th scope="row" class="px-4 py-3 text-left font-medium text-slate-900">{{ row.name }}</th>
                             <td class="px-4 py-3 text-slate-600">{{ row.scopes|join:", " }}</td>
                             <td class="px-4 py-3 text-slate-600">{{ row.created_by.email|default:"—" }}</td>
-                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ row.created_at|date:"Y-m-d H:i" }}</td>
-                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{% if row.revoked_at %}Revoked {{ row.revoked_at|date:"Y-m-d H:i" }}{% else %}Active{% endif %}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ row.created_at|date:"M j, Y H:i T" }}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{% if row.revoked_at %}Revoked {{ row.revoked_at|date:"M j, Y H:i T" }}{% else %}Active{% endif %}</td>
                             <td class="whitespace-nowrap px-4 py-3 text-right">
                                 {% if not row.revoked_at %}
                                     <form method="post" action="{% url 'web:token_revoke' row.pk %}" class="inline">

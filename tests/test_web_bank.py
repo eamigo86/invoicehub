@@ -336,6 +336,27 @@ def test_uploading_the_same_file_twice_keeps_one_import(
     enqueued_import.assert_called_once()
 
 
+def test_uploading_the_same_file_again_says_it_was_already_uploaded(
+    client: Client, enqueued_import: MagicMock
+) -> None:
+    """The first upload keeps the original message; the repeat names the earlier import.
+
+    Args:
+        client: Django test client fixture.
+        enqueued_import: Mock standing in for the import task delay.
+    """
+    tenant, _ = signed_in(client)
+    account = make_account(tenant)
+    client.post(upload_url(account), {"file": csv_file()})
+    first = text(client.get("/bank/"))
+    assert "The statement was uploaded to" in first
+    assert "already uploaded" not in first
+    client.post(upload_url(account), {"file": csv_file()})
+    again = text(client.get("/bank/"))
+    assert "This statement was already uploaded to" in again
+    assert "The statement was uploaded to" not in again
+
+
 def test_a_missing_file_is_refused_inline_with_422(client: Client) -> None:
     """Posting no file shows the error beside the account and stores nothing.
 
