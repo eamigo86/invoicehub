@@ -159,9 +159,10 @@ DJANGO_GRAPHEX = {
     "MAX_PAGE_SIZE": 100,
     # Depth: the deepest path of the schema is five levels (invoices, results, allocations,
     # results, payment), so 6 leaves one level of slack. Cost: graphex charges 1 for each object
-    # or list field and multiplies what a page selects by its size, so the RFC overdue-invoices
-    # shape with customer, lines and allocations costs 5,252 for a page of 50 and 10,502 for a
-    # full page of 100; the budget fits the full page and refuses two aliased copies (21,004).
+    # or list field and 1 for each requested row, and multiplies what a page selects by its size,
+    # so the RFC overdue-invoices shape with customer, lines and allocations costs 15,302 for a
+    # page of 50 and 30,602 for a full page of 100. The budget fits the full page and refuses two
+    # aliased copies (61,204), and caps id-only aliased full pages at 346 (34,600 rows).
     "MAX_QUERY_DEPTH": 6,
-    "MAX_QUERY_COST": 15_000,
+    "MAX_QUERY_COST": 35_000,
 }

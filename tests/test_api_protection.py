@@ -69,6 +69,20 @@ def test_alias_amplification_over_the_cost_limit_is_a_client_error() -> None:
     assert "cost" in response.json()["errors"][0]["message"].lower()
 
 
+# 400 aliased full pages that select only a scalar: 40,000 rows in one request.
+SCALAR_ALIASES = (
+    "{ invoices { " + " ".join(f"a{i}: results(first: 100) {{ id }}" for i in range(400)) + " } }"
+)
+
+
+def test_scalar_only_alias_amplification_over_the_cost_limit_is_a_client_error() -> None:
+    """Rows that select only scalars still count, so many aliased pages exceed the budget."""
+    _, token = make_world("A", ["invoices:read"])
+    response = post(SCALAR_ALIASES, token)
+    assert response.status_code == 400
+    assert "cost" in response.json()["errors"][0]["message"].lower()
+
+
 INTROSPECTION = "{ __schema { queryType { name } } }"
 
 
