@@ -400,3 +400,115 @@ def test_an_api_token_does_not_open_the_catalog(world: World, kind: Kind) -> Non
     assert response.status_code == 302
     assert response.headers["Location"].startswith("/accounts/login/")
     assert kind.names(world.b) == []
+
+
+def foreign_customer(world: World) -> int:
+    """Find the id of the customer of tenant B, who owns the invoice that must stay hidden.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The primary key of the customer.
+    """
+    with tenant_context(world.b.pk):
+        return Customer.objects.get(name="Client").pk  # type: ignore[no-any-return]
+
+
+def test_the_invoice_list_shows_only_the_active_tenants_invoices(world: World) -> None:
+    """Ann sees A's invoice on the list, in the page and in the fragment, and nothing of B's.
+
+    Args:
+        world: Two-tenant world.
+    """
+    for headers in ({}, {"HX-Request": "true"}):
+        body = world.client.get("/invoices/", headers=headers).content.decode()
+        assert "1,111.00 USD" in body
+        assert "7,777.00" not in body
+
+
+def test_a_foreign_customer_filter_is_refused_and_lists_nothing(world: World) -> None:
+    """Filtering by B's customer id is an invalid choice: 422, no rows, and no leak.
+
+    Args:
+        world: Two-tenant world.
+    """
+    response = world.client.get("/invoices/", {"customer": foreign_customer(world)})
+    assert response.status_code == 422
+    assert "7,777.00" not in response.content.decode()
+    assert "1,111.00" not in response.content.decode()
+
+
+def test_a_tampered_session_tenant_reaches_no_invoice_page(world: World) -> None:
+    """With B in the session, the list sends ann to the picker and shows nothing of B.
+
+    Args:
+        world: Two-tenant world.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    response = world.client.get("/invoices/")
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/tenants/?next=")
+    assert "7,777.00" not in response.content.decode()
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_invoice_list(world: World) -> None:
+    """A superuser with B in the session still cannot read B's invoices.
+
+    Args:
+        world: Two-tenant world.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    response = world.client.get("/invoices/")
+    assert response.status_code == 302
+    assert "7,777.00" not in response.content.decode()
+
+
+def test_a_member_of_both_tenants_lists_only_the_active_one(world: World) -> None:
+    """A user in A and B sees B's invoices only after switching to B, and then not A's.
+
+    Args:
+        world: Two-tenant world.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    assert "7,777.00" not in world.client.get("/invoices/").content.decode()
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    body = world.client.get("/invoices/").content.decode()
+    assert "7,777.00" in body
+    assert "1,111.00" not in body
+
+
+def test_a_viewer_lists_the_invoices_of_the_active_tenant_only(world: World) -> None:
+    """A read-only member of A lists A's invoices and never B's.
+
+    Args:
+        world: Two-tenant world.
+    """
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    body = world.client.get("/invoices/").content.decode()
+    assert "1,111.00 USD" in body
+    assert "7,777.00" not in body
+
+
+def test_an_api_token_does_not_open_the_invoice_list(world: World) -> None:
+    """A token of B sent to the list is not a session.
+
+    Args:
+        world: Two-tenant world.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_READ])
+    response = Client().get("/invoices/", headers={"Authorization": f"Bearer {raw}"})
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/accounts/login/")
+    assert "7,777.00" not in response.content.decode()

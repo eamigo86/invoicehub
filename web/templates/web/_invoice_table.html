@@ -1,0 +1,43 @@
+{% load money %}
+<div id="invoice-table" aria-live="polite">
+    {% if form.errors %}<p role="alert" class="mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">Check the filters: {% for field, errors in form.errors.items %}{{ field }}: {{ errors|join:" " }}{% if not forloop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+    {% if rows %}
+        <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50 text-left text-slate-500">
+                    <tr>
+                        <th scope="col" class="px-4 py-3 font-medium">Number</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Customer</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Issued</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Due</th>
+                        <th scope="col" class="px-4 py-3 text-right font-medium">Total</th>
+                        <th scope="col" class="px-4 py-3 text-right font-medium">Balance due</th>
+                        <th scope="col" class="px-4 py-3 font-medium">Status</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    {% for invoice, balance in rows %}
+                        <tr>
+                            <th scope="row" class="whitespace-nowrap px-4 py-3 text-left font-medium text-slate-900">{% if invoice.reference %}{{ invoice.reference }}{% else %}Draft{% endif %}{% if invoice.kind == "credit_note" %} <span class="text-xs font-normal text-slate-500">Credit note</span>{% endif %}</th>
+                            <td class="px-4 py-3 text-slate-600">{{ invoice.customer.name }}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ invoice.issue_date|date:"M j, Y"|default:"—" }}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ invoice.due_date|date:"M j, Y"|default:"—" }}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-right text-slate-900">{{ invoice.total|money:invoice.currency }}</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-right text-slate-900">{% if balance is None %}—{% else %}{{ balance|money:invoice.currency }}{% endif %}</td>
+                            <td class="px-4 py-3 text-slate-600">{{ invoice.get_status_display }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <nav aria-label="Pages" class="mt-4 flex items-center justify-between text-sm text-slate-600">
+            <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+            <span class="flex gap-4">
+                {% if page.has_previous %}<a href="?{{ query }}page={{ page.previous_page_number }}" hx-get="{% url 'web:invoices' %}?{{ query }}page={{ page.previous_page_number }}" hx-target="#invoice-table" hx-swap="outerHTML" hx-push-url="true" class="rounded-md px-2 py-1 text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Previous</a>{% endif %}
+                {% if page.has_next %}<a href="?{{ query }}page={{ page.next_page_number }}" hx-get="{% url 'web:invoices' %}?{{ query }}page={{ page.next_page_number }}" hx-target="#invoice-table" hx-swap="outerHTML" hx-push-url="true" class="rounded-md px-2 py-1 text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Next</a>{% endif %}
+            </span>
+        </nav>
+    {% elif not form.errors %}
+        <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">No invoices found</p>
+    {% endif %}
+</div>

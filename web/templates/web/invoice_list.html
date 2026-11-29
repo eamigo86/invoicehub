@@ -1,0 +1,19 @@
+{% extends "web/base.html" %}
+{% block title %}Invoices{% endblock title %}
+{% block content %}
+    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Invoices</h1>
+    <form method="get" action="{% url 'web:invoices' %}" hx-get="{% url 'web:invoices' %}" hx-target="#invoice-table" hx-swap="outerHTML" hx-push-url="true" hx-trigger="change, submit" class="mt-6 grid gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-4">
+        <div><label for="{{ form.status.id_for_label }}" class="text-sm font-medium text-slate-700">Status</label>{{ form.status }}</div>
+        <div><label for="{{ form.kind.id_for_label }}" class="text-sm font-medium text-slate-700">Kind</label>{{ form.kind }}</div>
+        <div class="sm:col-span-2"><label for="{{ form.customer.id_for_label }}" class="text-sm font-medium text-slate-700">Customer</label>{{ form.customer }}</div>
+        <div><label for="{{ form.issued_from.id_for_label }}" class="text-sm font-medium text-slate-700">Issued from</label>{{ form.issued_from }}</div>
+        <div><label for="{{ form.issued_to.id_for_label }}" class="text-sm font-medium text-slate-700">Issued to</label>{{ form.issued_to }}</div>
+        <div><label for="{{ form.due_from.id_for_label }}" class="text-sm font-medium text-slate-700">Due from</label>{{ form.due_from }}</div>
+        <div><label for="{{ form.due_to.id_for_label }}" class="text-sm font-medium text-slate-700">Due to</label>{{ form.due_to }}</div>
+        <div class="flex items-end gap-3 sm:col-span-2 lg:col-span-4">
+            <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Filter</button>
+            <a href="{% url 'web:invoices' %}" class="rounded-md px-2 py-2 text-sm text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Clear</a>
+        </div>
+    </form>
+    <div class="mt-6">{% include "web/_invoice_table.html" %}</div>
+{% endblock content %}

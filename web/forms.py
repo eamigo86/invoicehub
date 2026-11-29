@@ -5,8 +5,9 @@ from typing import Any
 
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db.models import QuerySet
 
-from billing.models import Customer, Product
+from billing.models import Customer, Invoice, Product
 
 CONTROL = (
     "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm "
@@ -116,3 +117,58 @@ class ProductForm(CatalogForm):
         if price is not None:
             self.instance.unit_price = int(price.scaleb(2))
         return data
+
+
+class InvoiceFilterForm(forms.Form):
+    """Filters of the invoice list; every field is optional and they combine with AND.
+
+    The customer choices come from the customers the member may read, so the id of a customer
+    of another tenant is an invalid choice and never reaches the query.
+    """
+
+    status = forms.ChoiceField(choices=Invoice.Status.choices, required=False)
+    kind = forms.ChoiceField(choices=Invoice.Kind.choices, required=False)
+    customer: "forms.ModelChoiceField[Customer]" = forms.ModelChoiceField(
+        queryset=None, required=False
+    )
+    issued_from = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    issued_to = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    due_from = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    due_to = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
+
+    def __init__(self, data: Any, customers: QuerySet[Customer]) -> None:
+        """Bind the query string and limit the customer choices.
+
+        Args:
+            data: Query string of the request.
+            customers: Customers the member may read.
+        """
+        super().__init__(data)
+        self.fields["customer"].queryset = customers  # type: ignore[attr-defined]
+        for field in self.fields.values():
+            field.widget.attrs["class"] = CONTROL
+
+    def narrow(self, rows: QuerySet[Invoice]) -> QuerySet[Invoice]:
+        """Keep the invoices that match the filters that were filled in.
+
+        Args:
+            rows: Invoices to narrow, which the form must have validated.
+
+        Returns:
+            The narrowed queryset.
+        """
+        lookups = {
+            "status": "status",
+            "kind": "kind",
+            "customer": "customer",
+            "issued_from": "issue_date__gte",
+            "issued_to": "issue_date__lte",
+            "due_from": "due_date__gte",
+            "due_to": "due_date__lte",
+        }
+        wanted = {
+            lookup: self.cleaned_data[name]
+            for name, lookup in lookups.items()
+            if self.cleaned_data[name]
+        }
+        return rows.filter(**wanted)
