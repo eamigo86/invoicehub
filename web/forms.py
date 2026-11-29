@@ -1,9 +1,12 @@
 """Forms of the tenant UI. They parse and validate input; the services decide and persist."""
 
+from decimal import Decimal
+from typing import Any
+
 from django import forms
 from django.core.exceptions import ValidationError
 
-from billing.models import Customer
+from billing.models import Customer, Product
 
 CONTROL = (
     "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm "
@@ -62,3 +65,54 @@ class CustomerForm(CatalogForm):
             "postal_code",
             "country",
         ]
+
+
+class ProductForm(CatalogForm):
+    """Create or edit a product, asking for the price in decimal units.
+
+    The price is parsed with Decimal and stored as integer cents, so no float is involved.
+
+    Attributes:
+        price: Unit price in the default currency of the tenant, with at most two decimals.
+    """
+
+    field_aliases = {"unit_price": "price"}
+
+    price = forms.DecimalField(
+        min_value=Decimal(0),
+        max_digits=14,
+        decimal_places=2,
+        help_text="In the default currency of the company, for example 19.99.",
+    )
+
+    class Meta:
+        """Model options."""
+
+        model = Product
+        fields = ["name", "description"]
+
+    field_order = ["name", "description", "price"]
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Prefill the price from the cents of the product being edited.
+
+        Args:
+            *args: Positional arguments of ModelForm.
+            **kwargs: Keyword arguments of ModelForm.
+        """
+        super().__init__(*args, **kwargs)
+        if self.instance.unit_price is not None:
+            self.initial["price"] = Decimal(self.instance.unit_price).scaleb(-2)
+
+    def clean(self) -> dict[str, Any]:
+        """Convert the validated price into the cents of the instance.
+
+        Returns:
+            The cleaned data.
+        """
+        super().clean()
+        data = self.cleaned_data
+        price = data.get("price")
+        if price is not None:
+            self.instance.unit_price = int(price.scaleb(2))
+        return data
