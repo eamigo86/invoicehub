@@ -1,6 +1,7 @@
 """Views of the draft invoice editor. They only call the services."""
 
 import uuid
+from typing import Any
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
@@ -10,8 +11,11 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
 
 from billing.models import Invoice
+from billing.pdf import format_basis_points
 from billing.services import (
     InvalidTransition,
+    delete_draft,
+    draft_totals,
     list_customers,
     list_invoices,
     list_products,
@@ -85,8 +89,37 @@ def _next_index(lines: list[LineForm]) -> int:
     return max((line.index for line in lines), default=-1) + 1
 
 
+def _totals(principal: Principal, lines: list[LineForm], currency: str) -> dict[str, Any]:
+    """Calculate the totals block of the rows that are filled in.
+
+    Args:
+        principal: Acting principal, who may write invoices.
+        lines: Row forms, bound to posted or stored values.
+        currency: Currency code chosen on the form, or blank for the company default.
+
+    Returns:
+        The context of the totals fragment: the currency and, when every filled row is valid,
+        the calculated amounts with the tax of each rate.
+    """
+    filled = [line for line in lines if line.has_changed()]
+    result: dict[str, Any] = {"currency": currency, "totals": None}
+    if not all([line.is_valid() for line in filled]):
+        return result
+    try:
+        totals = draft_totals(principal, [line.draft_line() for line in filled])
+    except ValidationError:
+        return result
+    result["totals"] = totals
+    result["taxes"] = [
+        (f"{rate.name} ({format_basis_points(rate.rate_bp)})", cents)
+        for rate, cents in totals.breakdown.items()
+    ]
+    return result
+
+
 def _render(
     request: HttpRequest,
+    principal: Principal,
     invoice: Invoice,
     header: DraftForm,
     lines: list[LineForm],
@@ -96,6 +129,7 @@ def _render(
 
     Args:
         request: Current request.
+        principal: Acting principal, who may write invoices.
         invoice: Invoice being edited; an unsaved one for a new draft.
         header: Header form.
         lines: Row forms.
@@ -106,6 +140,7 @@ def _render(
     """
     new = invoice._state.adding
     context = {
+        **_totals(principal, lines, str(header["currency"].value() or "")),
         "invoice": invoice,
         "header": header,
         "lines": lines,
@@ -188,7 +223,9 @@ def _editor(request: HttpRequest, principal: Principal, invoice: Invoice) -> Htt
             }
         lines = stored_lines(invoice.lines.all(), products, rates)
         blank = LineForm(None, 0, products, rates)
-        return _render(request, invoice, DraftForm(None, customers, initial), lines or [blank])
+        return _render(
+            request, principal, invoice, DraftForm(None, customers, initial), lines or [blank]
+        )
     header = DraftForm(request.POST, customers)
     lines = bound_lines(request.POST, products, rates)
     if "add_line" in request.POST or "remove_line" in request.POST:
@@ -197,9 +234,9 @@ def _editor(request: HttpRequest, principal: Principal, invoice: Invoice) -> Htt
         lines = [line for line in lines if str(line.index) != drop]
         if "add_line" in request.POST:
             lines.append(LineForm(None, _next_index(lines), products, rates))
-        return _render(request, invoice, header, lines)
+        return _render(request, principal, invoice, header, lines)
     response = _save(request, principal, invoice, header, lines)
-    return response or _render(request, invoice, header, lines, status=422)
+    return response or _render(request, principal, invoice, header, lines, status=422)
 
 
 @tenant_required
@@ -253,3 +290,46 @@ def invoice_line_add(request: HttpRequest) -> HttpResponse:
     return render(
         request, "web/_invoice_line.html", {"line": LineForm(None, index, products, rates)}
     )
+
+
+@tenant_required
+@require_POST
+def invoice_totals(request: HttpRequest) -> HttpResponse:
+    """Return the totals block for the rows of the form, so the page can update while typing.
+
+    Args:
+        request: Current request, which carries the form so far.
+
+    Returns:
+        The totals fragment; it says so instead of failing while a row is incomplete.
+    """
+    principal = _writer(request)
+    products = list_products(principal).order_by("name")
+    rates = list_tax_rates(principal).order_by("name")
+    lines = bound_lines(request.POST, products, rates)
+    context = _totals(principal, lines, request.POST.get("currency", ""))
+    return render(request, "web/_invoice_totals.html", context)
+
+
+@tenant_required
+@require_POST
+def invoice_delete(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Delete a draft invoice with its lines.
+
+    Args:
+        request: Current request.
+        pk: Primary key of the invoice.
+
+    Returns:
+        A redirect to the list, or to the detail page for an invoice that is not a draft.
+    """
+    principal = _writer(request)
+    invoice = get_object_or_404(list_invoices(principal), pk=pk)
+    if not _is_draft(invoice):
+        return _refuse(request, invoice)
+    try:
+        delete_draft(principal, invoice)
+    except InvalidTransition:
+        return _refuse(request, invoice)
+    messages.success(request, "The draft was deleted.")
+    return _go(request, reverse("web:invoices"))

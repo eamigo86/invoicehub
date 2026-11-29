@@ -31,6 +31,7 @@ from billing.services import (
     delete_series,
     delete_tax_rate,
     draft_credit_note,
+    draft_totals,
     invoice_summary,
     issue_invoice,
     list_customers,
@@ -1142,3 +1143,16 @@ def test_a_principal_of_a_cannot_summarize_while_b_is_current(
             invoice_summary(owner_of(a))
         with pytest.raises(PermissionDenied):
             reconciliation_summary(owner_of(a))
+
+
+def test_a_principal_of_a_cannot_preview_totals_while_b_is_current(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """A principal bound to A is refused when the current tenant is B.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(b.pk), pytest.raises(PermissionDenied):
+        draft_totals(owner_of(a), [])

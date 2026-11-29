@@ -24,7 +24,7 @@ from django.db.models import BigIntegerField, Count, F, OuterRef, QuerySet, Subq
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from billing.calculations import LineInput, TaxRateInput, invoice_totals
+from billing.calculations import InvoiceTotals, LineInput, TaxRateInput, invoice_totals
 from billing.models import (
     AuditEvent,
     Customer,
@@ -493,6 +493,52 @@ def _stored_draft(invoice: Invoice) -> Invoice | None:
     return stored
 
 
+def _totals(lines: list[DraftLine]) -> InvoiceTotals:
+    """Calculate the amounts of draft lines with the shared invoice arithmetic.
+
+    Args:
+        lines: Lines of a draft, in order.
+
+    Returns:
+        The line amounts, totals and per-rate tax breakdown.
+
+    Raises:
+        ValidationError: When a line is out of range.
+    """
+    try:
+        return invoice_totals(
+            [
+                LineInput(
+                    line.quantity,
+                    line.unit_price,
+                    line.discount_bp,
+                    tuple(TaxRateInput(rate.name, rate.rate_bp) for rate in line.tax_rates),
+                )
+                for line in lines
+            ]
+        )
+    except ValueError as error:
+        raise ValidationError(str(error)) from error
+
+
+def draft_totals(principal: Principal | None, lines: list[DraftLine]) -> InvoiceTotals:
+    """Preview the totals of draft lines without storing anything.
+
+    This is the arithmetic save_draft stores, so a page that shows it while the user types agrees
+    with the saved draft.
+
+    Args:
+        principal: Acting principal, who needs invoices:write or PermissionDenied is raised.
+        lines: Lines of the draft, in order.
+
+    Returns:
+        The line amounts, totals and per-rate tax breakdown, in cents. ValidationError is raised
+        when a line is out of range.
+    """
+    require_permission(principal, Permission.INVOICES_WRITE)
+    return _totals(lines)
+
+
 @transaction.atomic
 def save_draft(principal: Principal | None, invoice: Invoice, lines: list[DraftLine]) -> Invoice:
     """Create or update a draft invoice, replacing its lines and storing the calculated totals.
@@ -511,27 +557,11 @@ def save_draft(principal: Principal | None, invoice: Invoice, lines: list[DraftL
 
     Returns:
         The saved invoice with its totals.
-
-    Raises:
-        ValidationError: When a line is out of range.
     """
     require_permission(principal, Permission.INVOICES_WRITE)
     stored = _stored_draft(invoice)
     before = _snapshot(stored) if stored else None
-    try:
-        totals = invoice_totals(
-            [
-                LineInput(
-                    line.quantity,
-                    line.unit_price,
-                    line.discount_bp,
-                    tuple(TaxRateInput(rate.name, rate.rate_bp) for rate in line.tax_rates),
-                )
-                for line in lines
-            ]
-        )
-    except ValueError as error:
-        raise ValidationError(str(error)) from error
+    totals = _totals(lines)
     if not invoice.currency:
         invoice.currency = Tenant.objects.get(pk=require_current_tenant_id()).default_currency
     invoice.status = Invoice.Status.DRAFT

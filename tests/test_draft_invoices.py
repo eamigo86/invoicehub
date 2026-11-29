@@ -18,7 +18,13 @@ from billing.models import (
     Product,
     TaxRate,
 )
-from billing.services import DraftLine, InvalidTransition, delete_draft, save_draft
+from billing.services import (
+    DraftLine,
+    InvalidTransition,
+    delete_draft,
+    draft_totals,
+    save_draft,
+)
 from core.models import Currency
 from tenancy.context import tenant_context
 from tenancy.models import Tenant
@@ -411,3 +417,51 @@ def test_a_viewer_cannot_delete_a_draft(
     with pytest.raises(PermissionDenied):
         delete_draft(viewer, saved)
     assert Invoice.objects.filter(pk=saved.pk).exists()
+
+
+def test_draft_totals_match_what_save_draft_stores(writer: Principal, customer: Customer) -> None:
+    """The preview and the stored draft use the same arithmetic and store nothing for the preview.
+
+    Args:
+        writer: Principal allowed to write invoices.
+        customer: Customer to invoice.
+    """
+    austin = TaxRate.objects.create(name="Austin", rate_bp=825)
+    county = TaxRate.objects.create(name="County", rate_bp=250)
+    lines = two_lines(austin, county)
+    preview = draft_totals(writer, lines)
+    assert (Invoice.objects.count(), AuditEvent.objects.count()) == (0, 0)
+    saved = save_draft(writer, Invoice(customer=customer, currency=Currency.USD), lines)
+    assert (preview.subtotal, preview.tax_total, preview.total) == (
+        saved.subtotal,
+        saved.tax_total,
+        saved.total,
+    )
+    assert [item.net for item in preview.lines] == [row.net for row in saved.lines.all()]
+    assert {rate.name: cents for rate, cents in preview.breakdown.items()} == {
+        "Austin": sum(tax.amount for tax in InvoiceLineTax.objects.filter(name="Austin")),
+        "County": sum(tax.amount for tax in InvoiceLineTax.objects.filter(name="County")),
+    }
+
+
+def test_draft_totals_reject_out_of_range_lines(writer: Principal) -> None:
+    """A quantity with four decimals is a validation error, as when saving.
+
+    Args:
+        writer: Principal allowed to write invoices.
+    """
+    with pytest.raises(ValidationError):
+        draft_totals(writer, [DraftLine("x", Decimal("1.2345"), 1)])
+
+
+def test_a_viewer_cannot_preview_draft_totals(tenant: Tenant) -> None:
+    """A principal with only invoices:read, or none, is refused.
+
+    Args:
+        tenant: Active tenant.
+    """
+    viewer = Principal(tenant.pk, frozenset({Permission.INVOICES_READ}))
+    with pytest.raises(PermissionDenied):
+        draft_totals(viewer, [])
+    with pytest.raises(PermissionDenied):
+        draft_totals(None, [])
