@@ -344,8 +344,10 @@ class InvoiceFilterForm(forms.Form):
     of another tenant is an invalid choice and never reaches the query.
     """
 
-    status = forms.ChoiceField(choices=Invoice.Status.choices, required=False)
-    kind = forms.ChoiceField(choices=Invoice.Kind.choices, required=False)
+    status = forms.ChoiceField(
+        choices=[("", "All statuses"), *Invoice.Status.choices], required=False
+    )
+    kind = forms.ChoiceField(choices=[("", "All kinds"), *Invoice.Kind.choices], required=False)
     customer: "forms.ModelChoiceField[Customer]" = forms.ModelChoiceField(
         queryset=None, required=False
     )
