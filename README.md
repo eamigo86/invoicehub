@@ -16,9 +16,18 @@ make demo
 ```
 
 In about two minutes this starts the stack, seeds a demo company with fictitious US invoices,
-imports a bank statement built from them and reconciles it in the Celery worker. It prints the
-admin URL and the demo login (local use only). The review queue holds a suggested and an ambiguous
-match; the statement itself is in `media/demo/bank_statement.csv`.
+imports a bank statement built from them and reconciles it in the Celery worker. It prints these
+links and the demo login (local use only):
+
+| Link | What it opens |
+| --- | --- |
+| Dashboard, Invoices, Bank | The tenant UI: sign in with the printed email and password |
+| Queue | The review queue, which holds a suggested and an ambiguous match |
+| GraphiQL | The GraphQL explorer, with a public read-only demo token |
+| Admin | The Django admin |
+
+The statement itself is in `media/demo/bank_statement.csv`. The links use the port the stack
+publishes: to run the demo on another port, set it first, for example `WEB_PORT=8014 make demo`.
 
 ## At a glance
 

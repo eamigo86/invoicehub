@@ -21,6 +21,16 @@ from tenancy.tokens import authenticate_token, hash_token
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
+@pytest.fixture(autouse=True)
+def no_demo_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear DEMO_BASE_URL, which Compose sets, so the default links do not depend on the shell.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.delenv("DEMO_BASE_URL", raising=False)
+
+
 @pytest.fixture
 def worker(settings: Any, enqueued_import: MagicMock, enqueued_reconcile: MagicMock) -> None:
     """Turn DEBUG on and let the enqueued tasks run inline, standing in for the Celery worker.
@@ -72,6 +82,10 @@ def test_seeds_imports_and_reconciles_the_demo(media_root: Path) -> None:
     output = run_command()
     for expected in (
         "http://localhost:8010/admin/",
+        "http://localhost:8010/\n",
+        "http://localhost:8010/invoices/",
+        "http://localhost:8010/bank/\n",
+        "http://localhost:8010/bank/review/",
         DEMO_EMAIL,
         DEMO_PASSWORD,
         "6 applied",
@@ -103,6 +117,43 @@ def test_a_second_run_changes_nothing() -> None:
 
 
 GRAPHIQL_TOKEN = "ih_demo-graphiql-token-for-tests-only-0000000000"  # noqa: S105 - fictitious
+
+
+@pytest.mark.usefixtures("worker")
+def test_every_link_uses_the_published_base_url(
+    settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEMO_BASE_URL, set by Compose from WEB_PORT, replaces the default port in every link.
+
+    Args:
+        settings: Pytest-django settings fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    settings.GRAPHIQL_TOKEN = GRAPHIQL_TOKEN
+    monkeypatch.setenv("DEMO_BASE_URL", "http://localhost:8014/")
+    output = run_command()
+    assert "8010" not in output
+    links = [line.split()[-1] for line in output.splitlines() if "http://" in line]
+    assert links == [
+        "http://localhost:8014/admin/",
+        "http://localhost:8014/graphiql/",
+        "http://localhost:8014/",
+        "http://localhost:8014/invoices/",
+        "http://localhost:8014/bank/",
+        "http://localhost:8014/bank/review/",
+        "http://localhost:8014/admin/reconciliation/matchproposal/",
+    ]
+
+
+@pytest.mark.usefixtures("worker")
+def test_an_empty_base_url_falls_back_to_the_default_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty DEMO_BASE_URL prints the default origin instead of bare paths.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setenv("DEMO_BASE_URL", "")
+    assert "http://localhost:8010/admin/" in run_command()
 
 
 @pytest.mark.usefixtures("worker")

@@ -104,7 +104,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make demo
       - name: Rerunning reports the finished demo without seeding again
-        run: make demo
+        # An explicit bash shell runs with pipefail, so a failing make demo fails the step.
+        shell: bash
+        run: make demo | tee "$RUNNER_TEMP/demo.txt"
+      # The links come from the command output, so they cannot drift from what it prints.
+      # An anonymous request to the tenant UI answers 302 to the login; GraphiQL answers 200.
+      - name: The printed demo links answer
+        run: |
+          check() {
+            url=$(sed -En "s|^  $1: +(http://[^ ]+)$|\1|p" "$RUNNER_TEMP/demo.txt")
+            [ "$(echo "$url" | grep -c .)" = 1 ] || { echo "no single $1 link printed"; exit 1; }
+            status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$url")
+            echo "$1 $url $status"
+            case " $2 " in *" $status "*) ;; *) echo "$1 answered $status"; exit 1 ;; esac
+          }
+          check Dashboard "200 302"
+          check Invoices "200 302"
+          check Bank "200 302"
+          check Queue "200 302"
+          check GraphiQL "200"
       # The shop example runs on the runner against the published port, with a token that
       # issue_api_token mints inside the web container for the demo user.
       - name: The shop example invoices two orders through GraphQL
