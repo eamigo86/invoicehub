@@ -11,6 +11,8 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
+from django.utils.dateformat import format as format_date
 from django.views.decorators.http import require_http_methods, require_POST
 
 from reconciliation.models import BankAccount
@@ -179,6 +181,7 @@ def bank_account_upload(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
     account = get_object_or_404(list_bank_accounts(principal), pk=pk)
     form = StatementUploadForm(request.POST, request.FILES)
     if form.is_valid():
+        started = timezone.now()
         try:
             stored = create_import(principal, account, form.cleaned_data["file"].read())
         except BankAccount.DoesNotExist:
@@ -186,10 +189,15 @@ def bank_account_upload(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         except ValidationError as error:
             form.add_error("file", error)
         else:
-            messages.success(
-                request,
-                f"The statement was uploaded to {account}. Its import is {stored.status}.",
-            )
+            if stored.created_at < started:
+                when = format_date(timezone.localtime(stored.created_at), "M j, Y H:i T")
+                message = (
+                    f"This statement was already uploaded to {account} on {when}. "
+                    f"Its import is {stored.status}."
+                )
+            else:
+                message = f"The statement was uploaded to {account}. Its import is {stored.status}."
+            messages.success(request, message)
             return _go(request, reverse("web:bank_accounts"))
     reasons = [str(message) for errors in form.errors.values() for message in errors]
     return _page(request, status=422, upload_account=account.pk, upload_errors=reasons)
