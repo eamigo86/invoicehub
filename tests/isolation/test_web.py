@@ -571,6 +571,20 @@ def test_a_guessed_invoice_id_of_another_tenant_is_a_404_on_both_pages(world: Wo
         assert b"%PDF" not in response.content
 
 
+def test_an_htmx_poll_of_another_tenants_invoice_is_a_404(world: World) -> None:
+    """The fragment of the detail page is tenant scoped like the page: B's poll leaks nothing.
+
+    Args:
+        world: Two-tenant world.
+    """
+    own, foreign = invoice_pages(world)
+    assert world.client.get(own[0], headers={"HX-Request": "true"}).status_code == 200
+    response = world.client.get(foreign[0], headers={"HX-Request": "true"})
+    assert response.status_code == 404
+    assert "7,777.00" not in response.content.decode()
+    assert b"invoice-pdf" not in response.content
+
+
 def test_a_tampered_session_tenant_reaches_no_invoice_detail_or_pdf(world: World) -> None:
     """With B in the session, both pages send ann to the picker and serve nothing of B.
 

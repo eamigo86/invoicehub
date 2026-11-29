@@ -487,9 +487,13 @@ def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         pk: Primary key of the invoice.
 
     Returns:
-        The page.
+        The page, or for an HTMX poll only the PDF block, the status and the emails, so a poll
+        never renders the layout and never consumes a flash message.
     """
-    return detail_response(request, _invoice(request, pk))
+    invoice = _invoice(request, pk)
+    if _is_htmx(request):
+        return detail_response(request, invoice, template="web/invoice_detail.html#live")
+    return detail_response(request, invoice)
 
 
 def detail_response(
@@ -497,6 +501,7 @@ def detail_response(
     invoice: Invoice,
     status: int = 200,
     payment_form: PaymentForm | None = None,
+    template: str = "web/invoice_detail.html",
 ) -> HttpResponse:
     """Render the detail page of an invoice, with the actions its state and the member allow.
 
@@ -506,6 +511,7 @@ def detail_response(
         status: HTTP status of the response.
         payment_form: Payment form to show, such as one bound to refused input; a fresh one by
             default.
+        template: Template to render, the whole page by default.
 
     Returns:
         The page.
@@ -549,7 +555,7 @@ def detail_response(
     owed = invoice.balance_due() if payable else 0
     if payment_form is None and can_write and owed > 0:
         context["payment_form"] = PaymentForm(None, owed, invoice.currency, timezone.localdate())
-    return render(request, "web/invoice_detail.html", context, status=status)
+    return render(request, template, context, status=status)
 
 
 @tenant_required
