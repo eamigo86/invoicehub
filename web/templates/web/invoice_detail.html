@@ -13,7 +13,7 @@
     {% endpartialdef %}
     {% partialdef status %}<dd id="invoice-status" class="font-medium text-slate-900">{{ invoice.get_status_display }}</dd>{% endpartialdef %}
     {% partialdef sends %}
-        <div id="invoice-sends">
+        <div id="invoice-sends" aria-live="polite"{% if sends_pending %} hx-get="{% url 'web:invoice_detail' invoice.pk %}" hx-trigger="every 2s" hx-select="#invoice-sends" hx-select-oob="#invoice-status" hx-target="this" hx-swap="outerHTML"{% endif %}>
             {% for send in sends %}
                 <p class="mt-2 flex flex-wrap justify-between gap-2 text-slate-700"><span>{{ send.recipients|join:", " }}</span><span>{% if send.sent_at %}Sent <time datetime="{{ send.sent_at|date:'c' }}">{{ send.sent_at|date:"M j, Y H:i T" }}</time>{% else %}Queued <time datetime="{{ send.created_at|date:'c' }}">{{ send.created_at|date:"M j, Y H:i T" }}</time>{% endif %}</span></p>
             {% empty %}

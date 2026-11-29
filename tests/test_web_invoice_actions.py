@@ -852,3 +852,73 @@ def test_a_viewer_sees_neither_button_nor_form_and_gets_403(client: Client) -> N
     assert client.post(credit_url(row)).status_code == 403
     assert post_payment(client, row).status_code == 403
     assert payments(tenant) == []
+
+
+def sends_tag(body: str) -> str:
+    """Cut the opening tag of the email list out of a page or fragment.
+
+    Args:
+        body: Page or fragment as text.
+
+    Returns:
+        The tag that carries the id invoice-sends.
+    """
+    start = body.index('id="invoice-sends"')
+    return body[body.rindex("<", 0, start) : body.index(">", start)]
+
+
+def test_a_queued_email_polls_the_list_and_the_status(client: Client) -> None:
+    """While an email waits for delivery the list asks for itself and the status.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        send_invoice(owner_principal(tenant, user.pk), row, "waiting", ["later@x.test"])
+    body = page(client, row)
+    tag = sends_tag(body)
+    assert f'hx-get="/invoices/{row.pk}/"' in tag
+    assert 'hx-trigger="every 2s"' in tag
+    assert 'hx-select="#invoice-sends"' in tag
+    assert 'hx-select-oob="#invoice-status"' in tag
+    assert 'hx-target="this"' in tag
+    assert 'hx-swap="outerHTML"' in tag
+    assert 'aria-live="polite"' in tag
+    assert 'id="invoice-status"' in body
+
+
+def test_the_email_list_stops_polling_when_every_email_is_sent_or_none_exist(
+    client: Client,
+) -> None:
+    """Delivered emails, or none at all, leave nothing to wait for.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    assert "hx-trigger" not in sends_tag(page(client, row))
+    with tenant_context(tenant.pk):
+        done = send_invoice(owner_principal(tenant, user.pk), row, "done", ["paid@x.test"])
+        InvoiceEmail.objects.filter(pk=done.pk).update(sent_at=timezone.now())
+    assert "hx-trigger" not in sends_tag(page(client, row))
+
+
+def test_the_send_form_stays_outside_the_polled_list(client: Client) -> None:
+    """A swap of the list never replaces the recipients field being typed in.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    row = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        send_invoice(owner_principal(tenant, user.pk), row, "waiting", ["later@x.test"])
+    body = page(client, row)
+    start = body.index('id="invoice-sends"')
+    wrapper = body[start : body.index("</div>", start)]
+    assert "later@x.test" in wrapper
+    assert 'id="id_recipients"' not in wrapper
+    assert 'id="id_recipients"' in body

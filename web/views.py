@@ -527,6 +527,7 @@ def detail_response(
     principal = request_principal(request)
     can_write = has_permission(principal, Permission.INVOICES_WRITE)
     is_draft = invoice.status == Invoice.Status.DRAFT
+    sends = list(list_invoice_emails(principal).filter(invoice=invoice).order_by("-created_at"))
     context = {
         "invoice": invoice,
         "customer": customer,
@@ -549,7 +550,8 @@ def detail_response(
         "send_key": uuid.uuid4(),
         "send_recipients": ", ".join((invoice.customer_details or {}).get("emails", [])),
         "payment_form": payment_form,
-        "sends": list_invoice_emails(principal).filter(invoice=invoice).order_by("-created_at"),
+        "sends": sends,
+        "sends_pending": any(send.sent_at is None for send in sends),
     }
     payable = invoice.kind == Invoice.Kind.INVOICE and invoice.status in Invoice.PAYABLE_STATUSES
     owed = invoice.balance_due() if payable else 0
