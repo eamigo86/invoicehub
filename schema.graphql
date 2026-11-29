@@ -125,13 +125,13 @@ type CustomerType {
 }
 
 enum billingInvoiceCurrencyEnum {
-  """Usd"""
+  """USD"""
   USD
 
-  """Cad"""
+  """CAD"""
   CAD
 
-  """Mxn"""
+  """MXN"""
   MXN
 }
 
@@ -211,13 +211,13 @@ type PaymentType {
 }
 
 enum billingPaymentCurrencyEnum {
-  """Usd"""
+  """USD"""
   USD
 
-  """Cad"""
+  """CAD"""
   CAD
 
-  """Mxn"""
+  """MXN"""
   MXN
 }
 
