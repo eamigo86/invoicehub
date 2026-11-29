@@ -516,3 +516,285 @@ def test_a_draft_issued_while_it_was_edited_is_refused_on_save(
     response = client.post(f"/invoices/{invoice.pk}/edit/", data)
     assert response.status_code == 302
     assert response.headers["Location"] == reverse("web:invoice_detail", args=[invoice.pk])
+
+
+TOTALS = "/invoices/totals/"
+
+
+def priced_rows(rate: TaxRate) -> list[dict[str, Any]]:
+    """Build two rows whose amounts exercise quantity decimals, a discount and a tax rate.
+
+    Args:
+        rate: Tax rate applied to the first row.
+
+    Returns:
+        The posted fields of the rows.
+    """
+    return [
+        line(
+            0,
+            description="Consulting",
+            quantity="2.5",
+            price="19.99",
+            discount="10",
+            tax_rates=[rate.pk],
+        ),
+        line(1, description="Setup", quantity="1", price="0.01"),
+    ]
+
+
+def test_the_totals_and_delete_urls_have_names() -> None:
+    """The totals and delete routes have stable names and paths."""
+    assert reverse("web:invoice_totals") == TOTALS
+    assert reverse("web:invoice_delete", args=[UID]) == f"/invoices/{UID}/delete/"
+
+
+def test_the_totals_fragment_shows_the_subtotal_tax_breakdown_and_total(client: Client) -> None:
+    """The fragment is built from the posted rows, with the tax grouped by rate.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, _ = signed_in(client)
+    customer = make_customer(tenant)
+    rate = make_rate(tenant)
+    response = client.post(TOTALS, payload(customer, *priced_rows(rate)), headers=HTMX)
+    body = text(response)
+    assert response.status_code == 200
+    assert 'id="invoice-totals"' in body
+    assert "<html" not in body
+    assert "44.99 USD" in body
+    assert "Sales tax (8.25%)" in body
+    assert "3.71 USD" in body
+    assert "48.70 USD" in body
+
+
+def test_the_totals_fragment_agrees_with_the_saved_draft(client: Client) -> None:
+    """What the page showed while typing is what the stored draft holds after saving.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, _ = signed_in(client)
+    customer = make_customer(tenant)
+    data = payload(customer, *priced_rows(make_rate(tenant)))
+    shown = text(client.post(TOTALS, data, headers=HTMX))
+    client.post(NEW, data)
+    (invoice,) = stored(tenant)
+    units, cents = divmod(invoice.total, 100)
+    assert f"{units}.{cents:02d} USD" in shown
+    assert (invoice.subtotal, invoice.tax_total) == (4499, 371)
+
+
+def test_the_totals_use_the_company_currency_when_none_is_chosen(client: Client) -> None:
+    """A blank currency shows the default currency of the active tenant.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, _ = signed_in(client)
+    Tenant.objects.filter(pk=tenant.pk).update(default_currency="CAD")
+    data = payload("", line(0, description="x", quantity="1", price="2"), currency="")
+    assert "2.00 CAD" in text(client.post(TOTALS, data, headers=HTMX))
+
+
+def test_totals_wait_for_valid_rows(client: Client) -> None:
+    """A half-typed price gives a hint instead of an error status.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    data = payload("", line(0, description="x", quantity="1", price="12."), currency="USD")
+    data.update(line(0, price="abc"))
+    response = client.post(TOTALS, data, headers=HTMX)
+    assert response.status_code == 200
+    assert "Totals appear once every line is valid" in text(response)
+
+
+def test_no_rows_total_zero(client: Client) -> None:
+    """An empty editor shows zero amounts.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    assert "0.00 USD" in text(client.post(TOTALS, payload(""), headers=HTMX))
+
+
+def test_totals_only_accept_post(client: Client) -> None:
+    """The totals endpoint is not a page.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    assert client.get(TOTALS).status_code == 405
+
+
+def test_the_editor_recalculates_the_totals_when_typing_with_a_debounce(client: Client) -> None:
+    """The totals block posts the form to the totals URL after the user stops typing.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    body = text(client.get(NEW))
+    assert f'hx-post="{TOTALS}"' in body
+    assert 'hx-trigger="input delay:300ms from:#invoice-editor"' in body
+
+
+def test_the_edit_page_and_a_failed_save_show_the_totals(client: Client) -> None:
+    """The totals are rendered with the page, from the stored draft or from the typed rows.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    customer = make_customer(tenant)
+    invoice = draft(tenant, user.pk, customer)
+    assert "5.00 USD" in text(client.get(f"/invoices/{invoice.pk}/edit/"))
+    rows = [line(0, description="Typed", quantity="3", price="2.00"), line(1, description="")]
+    rows[1].update(line(1, quantity="1", price="1"))
+    response = client.post(NEW, payload(customer, *rows))
+    assert response.status_code == 422
+    assert "Totals appear once every line is valid" in text(response)
+
+
+def test_a_viewer_cannot_compute_totals(client: Client) -> None:
+    """The totals endpoint is a 403 for a read-only member.
+
+    Args:
+        client: Django test client fixture.
+    """
+    viewer_signed_in(client)
+    assert client.post(TOTALS, payload("")).status_code == 403
+
+
+def test_deleting_a_draft_removes_it_and_goes_to_the_list(client: Client) -> None:
+    """A plain POST deletes the draft with its lines and redirects to the list.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = draft(tenant, user.pk, make_customer(tenant))
+    response = client.post(f"/invoices/{invoice.pk}/delete/")
+    assert response.status_code == 302
+    assert response.headers["Location"] == reverse("web:invoices")
+    assert stored(tenant) == []
+    with tenant_context(tenant.pk):
+        assert InvoiceLine.objects.count() == 0
+
+
+def test_deleting_with_htmx_sends_a_redirect_header(client: Client) -> None:
+    """HTMX is told to go to the list.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = draft(tenant, user.pk, make_customer(tenant))
+    response = client.post(f"/invoices/{invoice.pk}/delete/", headers=HTMX)
+    assert response.headers["HX-Redirect"] == reverse("web:invoices")
+    assert stored(tenant) == []
+
+
+def test_only_a_draft_invoice_is_deleted(client: Client) -> None:
+    """Issued invoices, credit notes and voided invoices are kept and the member is sent back.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    cases = refuse_cases(tenant, user.pk)
+    for name, invoice in cases.items():
+        response = client.post(f"/invoices/{invoice.pk}/delete/")
+        detail = reverse("web:invoice_detail", args=[invoice.pk])
+        assert response.headers["Location"] == detail, name
+    assert len(stored(tenant)) == 3
+
+
+def test_deleting_needs_post_and_a_known_draft(client: Client) -> None:
+    """GET is refused and an unknown id is a 404.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = draft(tenant, user.pk, make_customer(tenant))
+    assert client.get(f"/invoices/{invoice.pk}/delete/").status_code == 405
+    assert client.post(f"/invoices/{UID}/delete/").status_code == 404
+    assert len(stored(tenant)) == 1
+
+
+def test_a_viewer_cannot_delete_a_draft(client: Client) -> None:
+    """Deleting is a 403 for a read-only member and the draft stays.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant = viewer_signed_in(client)
+    invoice = draft(tenant, member_id(tenant), make_customer(tenant))
+    assert client.post(f"/invoices/{invoice.pk}/delete/").status_code == 403
+    assert len(stored(tenant)) == 1
+
+
+def test_the_detail_offers_delete_only_for_a_draft_and_a_writer(client: Client) -> None:
+    """A draft shows a Delete button to a writer; an issued invoice and a viewer see none.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    own = draft(tenant, user.pk, make_customer(tenant))
+    sent = issue(tenant, user.pk, make_customer(tenant, "Other"))
+    assert f"/invoices/{own.pk}/delete/" in text(client.get(f"/invoices/{own.pk}/"))
+    assert "/delete/" not in text(client.get(f"/invoices/{sent.pk}/"))
+    viewer = Client()
+    viewer_tenant = viewer_signed_in(viewer)
+    theirs = draft(viewer_tenant, member_id(viewer_tenant), make_customer(viewer_tenant))
+    assert "/delete/" not in text(viewer.get(f"/invoices/{theirs.pk}/"))
+
+
+def test_totals_wait_when_the_service_refuses_the_rows(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows the service finds out of range give the same hint as half-typed ones, not an error.
+
+    Args:
+        client: Django test client fixture.
+        monkeypatch: Pytest monkeypatch fixture, used to make the service refuse the rows.
+    """
+    tenant, _ = signed_in(client)
+
+    def refuse(*args: Any) -> None:
+        raise ValidationError("A line amount is out of range.")
+
+    monkeypatch.setattr("web.editor.draft_totals", refuse)
+    data = payload(make_customer(tenant), *priced_rows(make_rate(tenant)))
+    response = client.post(TOTALS, data, headers=HTMX)
+    assert response.status_code == 200
+    assert "Totals appear once every line is valid" in text(response)
+
+
+def test_a_draft_issued_before_the_delete_is_kept(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the service finds the invoice is no longer a draft, nothing is deleted.
+
+    Args:
+        client: Django test client fixture.
+        monkeypatch: Pytest monkeypatch fixture, used to issue the invoice behind the page.
+    """
+    tenant, user = signed_in(client)
+    invoice = draft(tenant, user.pk, make_customer(tenant))
+
+    def issued_meanwhile(*args: Any) -> None:
+        raise InvalidTransition("Only a draft can be deleted.")
+
+    monkeypatch.setattr("web.editor.delete_draft", issued_meanwhile)
+    response = client.post(f"/invoices/{invoice.pk}/delete/")
+    assert response.status_code == 302
+    assert response.headers["Location"] == reverse("web:invoice_detail", args=[invoice.pk])
+    assert [row.pk for row in stored(tenant)] == [invoice.pk]

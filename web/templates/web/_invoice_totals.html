@@ -1,0 +1,15 @@
+{% load money %}
+<section id="invoice-totals" aria-labelledby="totals-title" aria-live="polite" hx-post="{% url 'web:invoice_totals' %}" hx-trigger="input delay:300ms from:#invoice-editor" hx-swap="outerHTML" class="ml-auto max-w-sm rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm">
+    <h2 id="totals-title" class="font-medium text-slate-500">Totals</h2>
+    {% firstof currency active_tenant.default_currency as code %}
+    {% if totals %}
+        <p class="mt-2 flex justify-between text-slate-700"><span>Subtotal</span><span>{{ totals.subtotal|money:code }}</span></p>
+        {% for label, amount in taxes %}
+            <p class="flex justify-between text-slate-700"><span>{{ label }}</span><span>{{ amount|money:code }}</span></p>
+        {% endfor %}
+        <p class="flex justify-between text-slate-700"><span>Tax</span><span>{{ totals.tax_total|money:code }}</span></p>
+        <p class="flex justify-between font-semibold text-slate-900"><span>Total</span><span>{{ totals.total|money:code }}</span></p>
+    {% else %}
+        <p class="mt-2 text-slate-500">Totals appear once every line is valid.</p>
+    {% endif %}
+</section>

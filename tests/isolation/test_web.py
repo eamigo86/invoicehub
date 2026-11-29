@@ -923,3 +923,145 @@ def test_an_api_token_does_not_open_the_editor(world: World, drafts: Drafts) -> 
         response = getattr(Client(), method)(url, headers=headers)
         assert response.status_code == 302, url
         assert response.headers["Location"].startswith("/accounts/login/"), url
+
+
+TOTALS = "/invoices/totals/"
+
+
+def rate_post(drafts: Drafts, rate: int) -> dict[str, Any]:
+    """Build valid posted data whose line carries a tax rate.
+
+    Args:
+        drafts: Drafts of both tenants.
+        rate: Primary key of the tax rate to attach.
+
+    Returns:
+        The data to post.
+    """
+    return drafts.post(tax_rates=[rate])
+
+
+def test_totals_never_use_a_tax_rate_of_another_tenant(world: World, drafts: Drafts) -> None:
+    """Posting B's tax rate to the totals of A computes nothing and leaks no name or amount.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    response = world.client.post(TOTALS, rate_post(drafts, drafts.b_rate), headers=HTMX)
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert "Totals appear once every line is valid" in body
+    assert "Rate B" not in body
+    assert "0.05 USD" not in body
+    own = world.client.post(TOTALS, rate_post(drafts, drafts.a_rate), headers=HTMX)
+    assert "Rate A (5.00%)" in own.content.decode()
+
+
+def test_totals_of_a_member_of_both_tenants_use_the_active_tenants_rates(
+    world: World, drafts: Drafts
+) -> None:
+    """Once B is active, A's tax rate is the foreign one.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    data = payload(drafts.b_customer, line(0, description="x", quantity="1", price="1"))
+    data.update(line(0, tax_rates=[drafts.a_rate]))
+    body = world.client.post(TOTALS, data, headers=HTMX).content.decode()
+    assert "Totals appear once every line is valid" in body
+    assert "Rate A" not in body
+
+
+def test_a_tampered_session_superuser_and_token_reach_neither_totals_nor_delete(
+    world: World, drafts: Drafts
+) -> None:
+    """Totals and delete refuse a tampered session, a superuser outside B and an API token.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    urls = [TOTALS, f"/invoices/{drafts.b_draft}/delete/"]
+    before = drafts.snapshot(drafts.b_draft)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    for url in urls:
+        response = world.client.post(url, drafts.post())
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    for url in urls:
+        assert world.client.post(url, drafts.post()).status_code == 302, url
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_WRITE])
+    for url in urls:
+        response = Client().post(url, headers={"Authorization": f"Bearer {raw}"})
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    assert drafts.snapshot(drafts.b_draft) == before
+
+
+def test_a_guessed_draft_id_of_another_tenant_is_a_404_on_delete(
+    world: World, drafts: Drafts
+) -> None:
+    """Ann cannot delete B's draft, with or without HTMX, and it stays.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    before = drafts.snapshot(drafts.b_draft)
+    url = f"/invoices/{drafts.b_draft}/delete/"
+    assert world.client.post(url).status_code == 404
+    assert world.client.post(url, headers=HTMX).status_code == 404
+    assert drafts.snapshot(drafts.b_draft) == before
+
+
+def test_a_member_of_both_tenants_deletes_only_in_the_active_tenant(
+    world: World, drafts: Drafts
+) -> None:
+    """A user in A and B deletes B's draft only after switching to B.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    url = f"/invoices/{drafts.b_draft}/delete/"
+    assert world.client.post(url).status_code == 404
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    assert world.client.post(url).status_code == 302
+    with tenant_context(world.b.pk):
+        assert not Invoice.objects.filter(pk=drafts.b_draft).exists()
+    with tenant_context(world.a.pk):
+        assert Invoice.objects.filter(pk=drafts.a_draft).exists()
+
+
+def test_a_viewer_gets_403_on_totals_and_delete(world: World, drafts: Drafts) -> None:
+    """A read-only member of A cannot compute totals or delete any draft.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    before = drafts.snapshot(drafts.b_draft)
+    assert world.client.post(TOTALS, drafts.post()).status_code == 403
+    for draft in (drafts.a_draft, drafts.b_draft):
+        assert world.client.post(f"/invoices/{draft}/delete/").status_code == 403
+    with tenant_context(world.a.pk):
+        assert Invoice.objects.filter(pk=drafts.a_draft).exists()
+    assert drafts.snapshot(drafts.b_draft) == before

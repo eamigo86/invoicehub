@@ -322,7 +322,9 @@ def bound_lines(
 def stored_lines(
     lines: QuerySet[InvoiceLine], products: QuerySet[Product], rates: QuerySet[TaxRate]
 ) -> list[LineForm]:
-    """Build the unbound row forms that show the lines of a stored draft.
+    """Build the row forms that show the lines of a stored draft.
+
+    The forms are bound to the stored values, so they validate and calculate like posted rows.
 
     Args:
         lines: Stored lines of the draft.
@@ -332,18 +334,21 @@ def stored_lines(
     Returns:
         One form per line, numbered from zero.
     """
-    forms_ = []
+    shown = []
     for index, line in enumerate(lines.order_by("position")):
-        initial = {
-            "description": line.description,
-            "product": line.product_id,
-            "quantity": line.quantity,
-            "price": Decimal(line.unit_price).scaleb(-2),
-            "discount": Decimal(line.discount_bp).scaleb(-2),
-            "tax_rates": [tax.tax_rate_id for tax in line.taxes.all() if tax.tax_rate_id],
-        }
-        forms_.append(LineForm(None, index, products, rates, initial))
-    return forms_
+        data = QueryDict(mutable=True)
+        prefix = f"line-{index}-"
+        data[f"{prefix}description"] = line.description
+        data[f"{prefix}product"] = str(line.product_id or "")
+        data[f"{prefix}quantity"] = str(line.quantity)
+        data[f"{prefix}price"] = str(Decimal(line.unit_price).scaleb(-2))
+        data[f"{prefix}discount"] = str(Decimal(line.discount_bp).scaleb(-2))
+        data.setlist(
+            f"{prefix}tax_rates",
+            [str(tax.tax_rate_id) for tax in line.taxes.all() if tax.tax_rate_id],
+        )
+        shown.append(LineForm(data, index, products, rates))
+    return shown
 
 
 def silence(*checked: forms.Form) -> None:
