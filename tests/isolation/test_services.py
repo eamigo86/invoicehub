@@ -32,6 +32,7 @@ from billing.services import (
     delete_tax_rate,
     draft_credit_note,
     draft_totals,
+    get_issuer,
     invoice_summary,
     issue_invoice,
     list_customers,
@@ -39,6 +40,7 @@ from billing.services import (
     list_invoices,
     list_payments,
     list_products,
+    list_series,
     list_tax_rates,
     record_event,
     record_payment,
@@ -1089,6 +1091,42 @@ def test_b_cannot_list_the_customers_products_payments_and_tax_rates_of_a(
             assert list(list_tax_rates(owner_of(tenant))) == [rate]
             assert list(list_payments(owner_of(tenant))) == [payment]
             assert list(list_invoice_emails(owner_of(tenant))) == [email]
+
+
+def test_b_cannot_read_the_issuer_or_the_series_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under each tenant, the issuer and series read services return only its own data.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    series = {}
+    for tenant in (a, b):
+        with tenant_context(tenant.pk):
+            series[tenant.pk] = save_series(
+                owner_of(tenant),
+                InvoiceSeries(kind=Invoice.Kind.INVOICE, prefix=f"{tenant.name}-"),
+            )
+    for tenant in (a, b):
+        with tenant_context(tenant.pk):
+            assert list(list_series(owner_of(tenant))) == [series[tenant.pk]]
+            assert get_issuer(owner_of(tenant)) == tenant
+
+
+def test_a_principal_of_a_cannot_read_the_issuer_or_series_while_b_is_current(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """A principal of A is refused both reads under B, even holding every permission.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(b.pk):
+        with pytest.raises(PermissionDenied):
+            list_series(owner_of(a))
+        with pytest.raises(PermissionDenied):
+            get_issuer(owner_of(a))
 
 
 def test_b_cannot_list_the_runs_and_proposals_of_a(tenants: tuple[Tenant, Tenant]) -> None:

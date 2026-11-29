@@ -6,12 +6,14 @@ from typing import Any
 import pytest
 from django.core.exceptions import PermissionDenied
 
-from billing.models import Customer, Product, TaxRate
+from billing.models import Customer, Invoice, InvoiceSeries, Product, TaxRate
 from billing.services import (
+    get_issuer,
     list_customers,
     list_invoice_emails,
     list_payments,
     list_products,
+    list_series,
     list_tax_rates,
     send_invoice,
 )
@@ -35,6 +37,8 @@ READ_SERVICES: list[Callable[[Principal | None], Any]] = [
     list_payments,
     list_invoice_emails,
     list_tax_rates,
+    list_series,
+    get_issuer,
     list_reconciliation_runs,
     list_match_proposals,
     list_bank_accounts,
@@ -78,6 +82,7 @@ def test_the_read_services_return_the_rows_of_the_tenant(
     payment = pay(writer, [(invoice, 1000)])
     email = send_invoice(writer, invoice, "key-1", ["a@example.com"])
     rate = TaxRate.objects.create(name="Austin", rate_bp=825)
+    series = InvoiceSeries.objects.get(kind=Invoice.Kind.INVOICE)
     proposal = propose("1-1", [], [])
     statement = BankStatementImport.objects.create(
         bank_account=account, file_sha256="a" * 64, mapping={}
@@ -87,6 +92,8 @@ def test_the_read_services_return_the_rows_of_the_tenant(
     assert list(list_payments(reader)) == [payment]
     assert list(list_invoice_emails(reader)) == [email]
     assert list(list_tax_rates(reader)) == [rate]
+    assert list(list_series(reader)) == [series]
+    assert get_issuer(reader) == tenant
     assert list(list_reconciliation_runs(reader)) == [proposal.run]
     assert list(list_match_proposals(reader)) == [proposal]
     assert list(list_bank_accounts(reader)) == [account]

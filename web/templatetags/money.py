@@ -2,6 +2,8 @@
 
 from django import template
 
+from billing.pdf import format_basis_points
+
 register = template.Library()
 
 
@@ -21,3 +23,16 @@ def money(cents: int, currency: str = "USD") -> str:
     sign = "-" if cents < 0 else ""
     units, rest = divmod(abs(cents), 100)
     return f"{sign}{units:,}.{rest:02d} {currency or 'USD'}"
+
+
+@register.filter
+def percent(basis_points: int) -> str:
+    """Format a rate kept in basis points as a percentage.
+
+    Args:
+        basis_points: Rate in basis points, where 825 means 8.25 percent.
+
+    Returns:
+        The rate such as 8.25%.
+    """
+    return format_basis_points(basis_points)

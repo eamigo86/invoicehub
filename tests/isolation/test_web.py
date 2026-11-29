@@ -8,7 +8,15 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 
 from accounts.models import User
-from billing.models import Customer, Invoice, InvoiceEmail, Payment, Product, TaxRate
+from billing.models import (
+    Customer,
+    Invoice,
+    InvoiceEmail,
+    InvoiceSeries,
+    Payment,
+    Product,
+    TaxRate,
+)
 from billing.services import DraftLine, save_draft, send_invoice
 from billing.tasks import render_invoice_pdf
 from reconciliation.models import (
@@ -20,7 +28,7 @@ from reconciliation.models import (
 from reconciliation.services import accept_proposal
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant, TenantModel
-from tenancy.permissions import Permission, Principal
+from tenancy.permissions import TOKEN_SCOPES, Permission, Principal
 from tenancy.tokens import issue_token
 from tests.test_payments import issued_invoice
 from tests.test_reconciliation_apply import propose
@@ -2186,3 +2194,303 @@ def test_the_reassign_page_offers_only_the_active_tenants_invoices(
     assert str(review.spare["a"]) in body
     assert str(review.spare["b"]) not in body
     assert "Secret" not in body
+
+
+SETTINGS = "/settings/"
+ISSUER_FORM = {
+    "legal_name": "Hijack Corp",
+    "city": "Dallas",
+    "state": "TX",
+    "postal_code": "75001",
+    "country": "US",
+    "default_currency": "USD",
+    "timezone": "America/New_York",
+}
+RATE_FORM = {"name": "Hijack Rate", "rate": "1.50"}
+SERIES_FORM = {"kind": "credit_note", "prefix": "HJ-"}
+
+
+class Company:
+    """The settings rows of each tenant and the requests that try to reach B's.
+
+    Attributes:
+        world: Two-tenant world.
+        rates: Primary key of the tax rate of each tenant, by label.
+        series: Primary key of the invoice series of each tenant, by label.
+    """
+
+    def __init__(self, world: World) -> None:
+        """Create a tax rate in each tenant and find the series its seed invoice created.
+
+        Args:
+            world: Two-tenant world.
+        """
+        self.world = world
+        self.rates: dict[str, Any] = {}
+        self.series: dict[str, Any] = {}
+        for label, tenant, name in (("a", world.a, "Alpha Rate"), ("b", world.b, "Secret Rate")):
+            with tenant_context(tenant.pk):
+                self.rates[label] = TaxRate.objects.create(name=name, rate_bp=825).pk
+                row = InvoiceSeries.objects.get()
+                row.prefix = "ALP-" if label == "a" else "SEC-"
+                row.save()
+                self.series[label] = row.pk
+
+    def pages(self) -> list[str]:
+        """List the pages that show the rows of the active tenant, without an id.
+
+        Returns:
+            URL paths to GET.
+        """
+        return [SETTINGS, f"{SETTINGS}tax-rates/", f"{SETTINGS}series/"]
+
+    def reads(self, label: str) -> list[str]:
+        """List the pages that open one row of a tenant by its id.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            URL paths to GET.
+        """
+        return [
+            f"{SETTINGS}tax-rates/{self.rates[label]}/edit/",
+            f"{SETTINGS}series/{self.series[label]}/edit/",
+        ]
+
+    def writes(self, label: str) -> list[tuple[str, dict[str, Any]]]:
+        """Build every write request against a tenant's rows, plus the creation forms.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            Pairs of a URL and the posted data, with the id-free ones first.
+        """
+        rate, series = self.rates[label], self.series[label]
+        return [
+            (SETTINGS, ISSUER_FORM),
+            (f"{SETTINGS}tax-rates/new/", RATE_FORM),
+            (f"{SETTINGS}series/new/", SERIES_FORM),
+            (f"{SETTINGS}tax-rates/{rate}/edit/", {**RATE_FORM, "name": f"Renamed {label}"}),
+            (f"{SETTINGS}tax-rates/{rate}/delete/", {}),
+            (f"{SETTINGS}series/{series}/edit/", {"kind": "invoice", "prefix": f"R{label}-"}),
+            (f"{SETTINGS}series/{series}/delete/", {}),
+        ]
+
+    def snapshot(self, label: str = "b") -> tuple[Any, ...]:
+        """Describe what the settings pages change in a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The issuer fields, the tax rates and the series.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        issuer = Tenant.objects.get(pk=tenant.pk)
+        with tenant_context(tenant.pk):
+            rates = sorted(TaxRate.objects.values_list("name", "rate_bp"))
+            series = sorted(InvoiceSeries.objects.values_list("kind", "prefix", "next_number"))
+        return (issuer.name, issuer.legal_name, issuer.city, issuer.default_currency), rates, series
+
+
+@pytest.fixture
+def company(world: World) -> Company:
+    """Prepare the settings rows of both tenants.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The prepared rows.
+    """
+    return Company(world)
+
+
+def test_the_settings_pages_show_only_the_active_tenants_data(
+    world: World, company: Company
+) -> None:
+    """Ann sees A's details, rate and series on the pages and nothing of B's.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+    """
+    pages = [world.client.get(url).content.decode() for url in company.pages()]
+    assert 'value="Alpha Ltd"' in pages[0]
+    assert "Alpha Rate" in pages[1]
+    assert "ALP-" in pages[2]
+    for body in pages:
+        assert "Secret" not in body
+        assert "SEC-" not in body
+
+
+def test_a_guessed_id_of_another_tenant_is_a_404_on_every_settings_route(
+    world: World, company: Company
+) -> None:
+    """Ann cannot open, edit or delete B's rate or series by its id, and nothing of B changes.
+
+    Her own ids answer first, so the 404s come from the tenant scoping and not from a
+    missing route.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+    """
+    for url in company.reads("a"):
+        assert world.client.get(url).status_code == 200, url
+    own = dict(company.writes("a"))
+    assert world.client.post(*list(own.items())[3]).status_code == 302
+    assert world.client.post(*list(own.items())[5]).status_code == 302
+    before = company.snapshot()
+    for url in company.reads("b"):
+        assert world.client.get(url).status_code == 404, url
+    for url, data in company.writes("b")[3:]:
+        assert world.client.post(url, data).status_code == 404, url
+        assert world.client.get(url).status_code in (404, 405), url
+    assert company.snapshot() == before
+
+
+def test_a_posted_tenant_never_moves_a_setting_to_b(world: World, company: Company) -> None:
+    """Posting B's id as the tenant, the id or the name changes A only.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+    """
+    before = company.snapshot()
+    foreign = {"tenant": str(world.b.pk), "tenant_id": str(world.b.pk), "id": str(world.b.pk)}
+    for url, data in company.writes("b")[:3]:
+        extra = {"name": "Secret Corp"} if url == SETTINGS else {}
+        response = world.client.post(url, {**data, **foreign, **extra})
+        assert response.status_code == 302, url
+    assert company.snapshot() == before
+    after = company.snapshot("a")
+    assert after[0] == ("Alpha Ltd", "Hijack Corp", "Dallas", "USD")
+    assert after[1] == [("Alpha Rate", 825), ("Hijack Rate", 150)]
+    assert ("credit_note", "HJ-", 1) in after[2]
+
+
+def test_a_tampered_session_tenant_reaches_no_settings_page(world: World, company: Company) -> None:
+    """With B in the session, every settings route sends ann to the picker and changes nothing.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = company.snapshot()
+    for url in [*company.pages(), *company.reads("b")]:
+        response = world.client.get(url)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+        assert "Secret" not in response.content.decode()
+    for url, data in company.writes("b"):
+        response = world.client.post(url, data)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+    assert company.snapshot() == before
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_settings(
+    world: World, company: Company
+) -> None:
+    """A superuser with B in the session can neither read nor change B's settings.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = company.snapshot()
+    for url in [*company.pages(), *company.reads("b")]:
+        assert world.client.get(url).status_code == 302, url
+    for url, data in company.writes("b"):
+        assert world.client.post(url, data).status_code == 302, url
+    assert company.snapshot() == before
+
+
+def test_a_member_of_both_tenants_changes_only_the_active_ones_settings(
+    world: World, company: Company
+) -> None:
+    """A user in A and B reaches B's rows once B is active, and then not A's.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    before = company.snapshot()
+    for url in company.reads("b"):
+        assert world.client.get(url).status_code == 404, url
+    for url, data in company.writes("b")[3:]:
+        assert world.client.post(url, data).status_code == 404, url
+    assert company.snapshot() == before
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    for url in company.reads("b"):
+        assert world.client.get(url).status_code == 200, url
+    for url, data in company.writes("b"):
+        assert world.client.post(url, data).status_code in (302, 409), url
+    assert company.snapshot() != before
+    before_a = company.snapshot("a")
+    for url in company.reads("a"):
+        assert world.client.get(url).status_code == 404, url
+    for url, data in company.writes("a")[3:]:
+        assert world.client.post(url, data).status_code == 404, url
+    assert company.snapshot("a") == before_a
+
+
+@pytest.mark.parametrize("role", [Membership.Role.VIEWER, Membership.Role.ACCOUNTANT])
+def test_a_role_without_settings_manage_reads_and_gets_403_on_every_write(
+    world: World, company: Company, role: Membership.Role
+) -> None:
+    """A viewer or an accountant of A reads A's pages, and no write works on A's or B's rows.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+        role: Role without settings:manage.
+    """
+    member = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=member, tenant=world.a, role=role)
+    world.client.force_login(member)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    for url in company.pages():
+        assert world.client.get(url).status_code == 200, url
+    before = {label: company.snapshot(label) for label in "ab"}
+    for label in "ab":
+        for url in company.reads(label):
+            assert world.client.get(url).status_code == 403, url
+        for url, data in company.writes(label):
+            assert world.client.post(url, data).status_code == 403, url
+    assert {label: company.snapshot(label) for label in "ab"} == before
+
+
+def test_an_api_token_does_not_open_the_settings_pages(world: World, company: Company) -> None:
+    """A token of B sent to the settings routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        company: Settings of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", sorted(TOKEN_SCOPES))
+    headers = {"Authorization": f"Bearer {raw}"}
+    before = company.snapshot()
+    for url in [*company.pages(), *company.reads("b")]:
+        response = Client().get(url, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    for url, data in company.writes("b"):
+        response = Client().post(url, data, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    assert company.snapshot() == before
