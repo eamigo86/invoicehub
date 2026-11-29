@@ -1,5 +1,6 @@
 """Views of the tenant UI. They only call the services."""
 
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
@@ -11,12 +12,14 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db.models import ProtectedError, QuerySet
-from django.http import HttpRequest, HttpResponse
+from django.http import FileResponse, HttpRequest, HttpResponse
+from django.http.response import HttpResponseBase
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
 
 from billing.models import Invoice
+from billing.pdf import tax_breakdown
 from billing.services import (
     delete_customer,
     delete_product,
@@ -31,7 +34,7 @@ from reconciliation.services import reconciliation_summary
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
 from web.forms import CatalogForm, CustomerForm, InvoiceFilterForm, ProductForm
 
-View = Callable[..., HttpResponse]
+View = Callable[..., HttpResponseBase]
 
 
 def tenant_required(view: View) -> View:
@@ -48,7 +51,7 @@ def tenant_required(view: View) -> View:
     """
 
     @wraps(view)
-    def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+    def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponseBase:
         if request_principal(request) is None:
             query = urlencode({"next": request.get_full_path()}, safe="/")
             return redirect(f"{reverse('tenancy:list')}?{query}")
@@ -453,4 +456,84 @@ def _has_balance(invoice: Invoice) -> bool:
     return invoice.kind == Invoice.Kind.INVOICE and invoice.status not in (
         Invoice.Status.DRAFT,
         Invoice.Status.VOIDED,
+    )
+
+
+def _invoice(request: HttpRequest, pk: uuid.UUID) -> Invoice:
+    """Look an invoice up among the ones the member may read.
+
+    Args:
+        request: Current request.
+        pk: Primary key of the invoice.
+
+    Returns:
+        The invoice, with its customer and original loaded; an id that matches no invoice of
+        the active tenant is a 404.
+    """
+    rows = list_invoices(request_principal(request)).select_related("customer", "original")
+    return get_object_or_404(rows, pk=pk)
+
+
+@tenant_required
+def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Show an invoice: header, customer, lines, taxes, totals and its payments.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+        pk: Primary key of the invoice.
+
+    Returns:
+        The page.
+    """
+    invoice = _invoice(request, pk)
+    # The customer of an issued invoice is the frozen copy, so a later edit never changes it.
+    customer = invoice.customer_details or {
+        "name": invoice.customer.name,
+        "tax_id": invoice.customer.tax_id,
+        "address_line1": invoice.customer.address_line1,
+        "city": invoice.customer.city,
+        "country": invoice.customer.country,
+    }
+    context = {
+        "invoice": invoice,
+        "customer": customer,
+        "lines": invoice.lines.all(),
+        "breakdown": tax_breakdown(invoice),
+        "allocations": invoice.allocations.select_related("payment").order_by(
+            "payment__value_date"
+        ),
+        "credited": invoice.credited_total(),
+        "balance": invoice.balance_due() if _has_balance(invoice) else None,
+        "pdf_ready": bool(invoice.pdf),
+    }
+    return render(request, "web/invoice_detail.html", context)
+
+
+@tenant_required
+def invoice_pdf(request: HttpRequest, pk: uuid.UUID) -> HttpResponseBase:
+    """Download the stored PDF of an issued invoice; it is never rendered here.
+
+    Args:
+        request: Current request of a signed-in user with an active tenant.
+        pk: Primary key of the invoice.
+
+    Returns:
+        The file as an attachment named after the invoice number, or a 404 that says why there
+        is no file: a draft, or an invoice the render task has not reached yet.
+    """
+    invoice = _invoice(request, pk)
+    if invoice.status == Invoice.Status.DRAFT:
+        return HttpResponse("A draft has no PDF.", status=404, content_type="text/plain")
+    try:
+        file = invoice.pdf.open("rb") if invoice.pdf else None
+    except FileNotFoundError:
+        file = None
+    if file is None:
+        message = "The PDF has not been rendered yet. Try again in a moment."
+        return HttpResponse(message, status=404, content_type="text/plain")
+    return FileResponse(
+        file,
+        as_attachment=True,
+        filename=f"{invoice.reference}.pdf",
+        content_type="application/pdf",
     )

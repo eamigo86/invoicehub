@@ -4,7 +4,8 @@ import pytest
 from django.test import Client
 
 from accounts.models import User
-from billing.models import Customer, Product
+from billing.models import Customer, Invoice, Product
+from billing.tasks import render_invoice_pdf
 from reconciliation.models import ReconciliationRun
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant, TenantModel
@@ -512,3 +513,117 @@ def test_an_api_token_does_not_open_the_invoice_list(world: World) -> None:
     assert response.status_code == 302
     assert response.headers["Location"].startswith("/accounts/login/")
     assert "7,777.00" not in response.content.decode()
+
+
+def invoice_pages(world: World) -> tuple[list[str], list[str]]:
+    """Build the detail and PDF URLs of each tenant's invoice, rendering both PDFs.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The URLs of A's invoice and the URLs of B's invoice.
+    """
+    urls: list[list[str]] = []
+    for tenant in (world.a, world.b):
+        with tenant_context(tenant.pk):
+            invoice = Invoice.objects.get()
+            render_invoice_pdf(str(tenant.pk), str(invoice.pk))
+        urls.append([f"/invoices/{invoice.pk}/", f"/invoices/{invoice.pk}/pdf/"])
+    return urls[0], urls[1]
+
+
+def test_a_guessed_invoice_id_of_another_tenant_is_a_404_on_both_pages(world: World) -> None:
+    """Ann opens her own detail and PDF, but B's ids are 404 and leak nothing.
+
+    Args:
+        world: Two-tenant world.
+    """
+    own, foreign = invoice_pages(world)
+    assert [world.client.get(url).status_code for url in own] == [200, 200]
+    for url in foreign:
+        response = world.client.get(url)
+        assert response.status_code == 404, url
+        assert "7,777.00" not in response.content.decode()
+        assert b"%PDF" not in response.content
+
+
+def test_a_tampered_session_tenant_reaches_no_invoice_detail_or_pdf(world: World) -> None:
+    """With B in the session, both pages send ann to the picker and serve nothing of B.
+
+    Args:
+        world: Two-tenant world.
+    """
+    _, foreign = invoice_pages(world)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    for url in foreign:
+        response = world.client.get(url)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_invoice_pages(world: World) -> None:
+    """A superuser with B in the session cannot open or download B's invoice.
+
+    Args:
+        world: Two-tenant world.
+    """
+    _, foreign = invoice_pages(world)
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    for url in foreign:
+        response = world.client.get(url)
+        assert response.status_code == 302, url
+        assert b"%PDF" not in response.content
+
+
+def test_a_member_of_both_tenants_opens_only_the_active_tenants_invoice(world: World) -> None:
+    """A user in A and B reaches B's invoice and PDF only once B is active.
+
+    Args:
+        world: Two-tenant world.
+    """
+    _, foreign = invoice_pages(world)
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    assert world.client.get(foreign[0]).status_code == 404
+    assert world.client.get(foreign[1]).status_code == 404
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    assert world.client.get(foreign[0]).status_code == 200
+    assert world.client.get(foreign[1]).status_code == 200
+
+
+def test_a_viewer_cannot_reach_another_tenants_invoice_pages(world: World) -> None:
+    """A read-only member of A opens A's invoice but gets 404 for B's.
+
+    Args:
+        world: Two-tenant world.
+    """
+    own, foreign = invoice_pages(world)
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    assert [world.client.get(url).status_code for url in own] == [200, 200]
+    assert [world.client.get(url).status_code for url in foreign] == [404, 404]
+
+
+def test_an_api_token_does_not_open_the_invoice_pages(world: World) -> None:
+    """A token of B sent to the detail or the PDF is not a session.
+
+    Args:
+        world: Two-tenant world.
+    """
+    _, foreign = invoice_pages(world)
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_READ])
+    for url in foreign:
+        response = Client().get(url, headers={"Authorization": f"Bearer {raw}"})
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+        assert b"%PDF" not in response.content

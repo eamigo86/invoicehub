@@ -35,16 +35,15 @@ def format_basis_points(basis_points: int) -> str:
     return f"{basis_points // 100}.{basis_points % 100:02d}%"
 
 
-def _tax_breakdown(invoice: Invoice, currency: str) -> list[dict[str, str]]:
+def tax_breakdown(invoice: Invoice) -> list[dict[str, Any]]:
     """Group the line taxes by name and rate, adding up to the tax total of the invoice.
 
     Args:
-        invoice: Issued invoice.
-        currency: Currency code of the invoice.
+        invoice: Invoice whose line taxes are grouped.
 
     Returns:
-        One row per name and rate, in the order the taxes first appear, with the formatted
-        basis and amount.
+        One row per name and rate, in the order the taxes first appear: the name, the rate
+        formatted as a percentage, and the taxed basis and tax amount in cents.
     """
     groups: dict[tuple[str, int], list[int]] = defaultdict(lambda: [0, 0])
     taxes = InvoiceLineTax.objects.filter(line__invoice=invoice).select_related("line")
@@ -53,12 +52,28 @@ def _tax_breakdown(invoice: Invoice, currency: str) -> list[dict[str, str]]:
         group[0] += tax.line.net
         group[1] += tax.amount
     return [
-        {
-            "label": f"{name} ({format_basis_points(rate_bp)})",
-            "basis": format_money(basis, currency),
-            "amount": format_money(amount, currency),
-        }
+        {"name": name, "rate": format_basis_points(rate_bp), "basis": basis, "amount": amount}
         for (name, rate_bp), (basis, amount) in groups.items()
+    ]
+
+
+def _formatted_breakdown(invoice: Invoice, currency: str) -> list[dict[str, str]]:
+    """Format the tax breakdown of an invoice for the PDF.
+
+    Args:
+        invoice: Issued invoice.
+        currency: Currency code of the invoice.
+
+    Returns:
+        One row per name and rate with its label and the formatted basis and amount.
+    """
+    return [
+        {
+            "label": f"{row['name']} ({row['rate']})",
+            "basis": format_money(row["basis"], currency),
+            "amount": format_money(row["amount"], currency),
+        }
+        for row in tax_breakdown(invoice)
     ]
 
 
@@ -87,7 +102,7 @@ def render_invoice_html(invoice: Invoice) -> str:
         "is_credit_note": invoice.kind == Invoice.Kind.CREDIT_NOTE,
         "original_reference": invoice.original.reference if invoice.original else "",
         "lines": lines,
-        "breakdown": _tax_breakdown(invoice, currency),
+        "breakdown": _formatted_breakdown(invoice, currency),
         "subtotal": format_money(invoice.subtotal, currency),
         "tax_total": format_money(invoice.tax_total, currency),
         "total": format_money(invoice.total, currency),
