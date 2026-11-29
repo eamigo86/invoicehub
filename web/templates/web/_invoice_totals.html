@@ -1,5 +1,5 @@
 {% load money %}
-<section id="invoice-totals" aria-labelledby="totals-title" aria-live="polite" hx-post="{% url 'web:invoice_totals' %}" hx-trigger="input delay:300ms from:#invoice-editor" hx-swap="outerHTML" class="ml-auto max-w-sm rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm">
+<section id="invoice-totals" aria-labelledby="totals-title" aria-live="polite" hx-post="{% url 'web:invoice_totals' %}" hx-trigger="input delay:300ms from:#invoice-editor" hx-target="this" hx-swap="outerHTML" class="ml-auto max-w-sm rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm">
     <h2 id="totals-title" class="font-medium text-slate-500">Totals</h2>
     {% firstof currency active_tenant.default_currency as code %}
     {% if totals %}
