@@ -540,6 +540,9 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:invoices",
         "web:invoice_detail",
         "web:invoice_pdf",
+        "web:invoice_new",
+        "web:invoice_edit",
+        "web:invoice_line_add",
     }
 )
 """Names of the project URLs that have isolation cases; add every new project URL name here.

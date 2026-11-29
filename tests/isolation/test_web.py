@@ -1,10 +1,14 @@
 """The dashboard never shows a member the numbers or the name of a tenant that is not active."""
 
+from decimal import Decimal
+from typing import Any
+
 import pytest
 from django.test import Client
 
 from accounts.models import User
-from billing.models import Customer, Invoice, Product
+from billing.models import Customer, Invoice, Product, TaxRate
+from billing.services import DraftLine, save_draft
 from billing.tasks import render_invoice_pdf
 from reconciliation.models import ReconciliationRun
 from tenancy.context import tenant_context
@@ -12,6 +16,7 @@ from tenancy.models import Membership, Tenant, TenantModel
 from tenancy.permissions import Permission, Principal
 from tenancy.tokens import issue_token
 from tests.test_payments import issued_invoice
+from tests.test_web_invoice_editor import line, payload
 
 pytestmark = [pytest.mark.isolation, pytest.mark.django_db(transaction=True)]
 
@@ -627,3 +632,294 @@ def test_an_api_token_does_not_open_the_invoice_pages(world: World) -> None:
         assert response.status_code == 302, url
         assert response.headers["Location"].startswith("/accounts/login/"), url
         assert b"%PDF" not in response.content
+
+
+NEW = "/invoices/new/"
+ADD = "/invoices/lines/add/"
+HTMX = {"HX-Request": "true"}
+
+
+class Drafts:
+    """A draft, a product and a tax rate in each tenant, and the pages that touch a draft.
+
+    Attributes:
+        world: Two-tenant world the rows belong to.
+        a_draft: Primary key of A's draft.
+        b_draft: Primary key of B's draft, which holds a line named Hidden Line.
+        a_customer: Primary key of A's customer.
+        b_customer: Primary key of B's customer.
+        a_product: Primary key of A's product.
+        b_product: Primary key of B's product.
+        a_rate: Primary key of A's tax rate.
+        b_rate: Primary key of B's tax rate.
+    """
+
+    def __init__(self, world: World) -> None:
+        """Create the rows in both tenants.
+
+        Args:
+            world: Two-tenant world.
+        """
+        self.world = world
+        made: dict[str, dict[str, Any]] = {}
+        for tenant, label in ((world.a, "A"), (world.b, "B")):
+            with tenant_context(tenant.pk):
+                principal = Principal(tenant.pk, frozenset(Permission))
+                customer = Customer.objects.get(name="Client")
+                product = Product.objects.create(name=f"Product {label}", unit_price=100)
+                rate = TaxRate.objects.create(name=f"Rate {label}", rate_bp=500)
+                text = "Hidden Line" if label == "B" else "Own Line"
+                invoice = save_draft(
+                    principal,
+                    Invoice(customer=customer, currency="USD"),
+                    [DraftLine(text, Decimal(1), 100)],
+                )
+                made[label] = {
+                    "draft": invoice.pk,
+                    "customer": customer.pk,
+                    "product": product.pk,
+                    "rate": rate.pk,
+                }
+        self.a_draft, self.b_draft = made["A"]["draft"], made["B"]["draft"]
+        self.a_customer, self.b_customer = made["A"]["customer"], made["B"]["customer"]
+        self.a_product, self.b_product = made["A"]["product"], made["B"]["product"]
+        self.a_rate, self.b_rate = made["A"]["rate"], made["B"]["rate"]
+
+    def edit(self, pk: object) -> str:
+        """Build the edit URL of a draft.
+
+        Args:
+            pk: Primary key of the draft.
+
+        Returns:
+            The URL path.
+        """
+        return f"/invoices/{pk}/edit/"
+
+    def post(self, **fields: Any) -> dict[str, object]:
+        """Build valid posted data for A's customer with one line, adding other fields.
+
+        Args:
+            **fields: Fields of the line, such as product or tax_rates, and header overrides.
+
+        Returns:
+            The data to post.
+        """
+        row = {"description": "Posted", "quantity": "1", "price": "1.00"}
+        row.update({k: v for k, v in fields.items() if k in ("product", "tax_rates")})
+        header = {k: v for k, v in fields.items() if k not in ("product", "tax_rates")}
+        return payload(self.a_customer, line(0, **row), **header)
+
+    def snapshot(self, pk: object) -> tuple[int, list[str]]:
+        """Describe a draft in B as the total and its line descriptions.
+
+        Args:
+            pk: Primary key of the draft.
+
+        Returns:
+            The total in cents and the line descriptions.
+        """
+        with tenant_context(self.world.b.pk):
+            invoice = Invoice.objects.get(pk=pk)
+            return invoice.total, [row.description for row in invoice.lines.all()]
+
+
+@pytest.fixture
+def drafts(world: World) -> Drafts:
+    """Create the drafts, products and tax rates of both tenants.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The prepared rows.
+    """
+    return Drafts(world)
+
+
+def a_invoice_count(world: World) -> int:
+    """Count the invoices of A.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The number of invoices, which is two once the seed invoice and the draft exist.
+    """
+    with tenant_context(world.a.pk):
+        return Invoice.objects.count()
+
+
+def test_a_guessed_draft_id_of_another_tenant_is_a_404_for_the_editor(
+    world: World, drafts: Drafts
+) -> None:
+    """Ann cannot open or save B's draft by its id, and it is left alone.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    url = drafts.edit(drafts.b_draft)
+    before = drafts.snapshot(drafts.b_draft)
+    assert world.client.get(drafts.edit(drafts.a_draft)).status_code == 200
+    for headers in ({}, HTMX):
+        response = world.client.get(url, headers=headers)
+        assert response.status_code == 404
+        assert "Hidden Line" not in response.content.decode()
+        assert world.client.post(url, drafts.post(), headers=headers).status_code == 404
+    assert drafts.snapshot(drafts.b_draft) == before
+
+
+@pytest.mark.parametrize("target", ["new", "own"])
+@pytest.mark.parametrize("what", ["customer", "product", "tax_rate"])
+def test_a_draft_never_takes_a_foreign_customer_product_or_tax_rate(
+    world: World, drafts: Drafts, target: str, what: str
+) -> None:
+    """Posting B's id for a customer, product or tax rate is an invalid choice: 422, nothing saved.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+        target: Whether the draft is new or already A's.
+        what: Which kind of foreign row is attached.
+    """
+    foreign = {
+        "customer": {"customer": drafts.b_customer},
+        "product": {"product": drafts.b_product},
+        "tax_rate": {"tax_rates": [drafts.b_rate]},
+    }[what]
+    data = drafts.post(**foreign)
+    url = NEW if target == "new" else drafts.edit(drafts.a_draft)
+    count = a_invoice_count(world)
+    for headers in ({}, HTMX):
+        response = world.client.post(url, data, headers=headers)
+        assert response.status_code == 422
+        for name in ("Product B", "Rate B"):
+            assert name not in response.content.decode()
+    assert a_invoice_count(world) == count
+    with tenant_context(world.a.pk):
+        own = Invoice.objects.get(pk=drafts.a_draft)
+        assert [row.description for row in own.lines.all()] == ["Own Line"]
+
+
+def test_the_editor_offers_only_the_active_tenants_choices(world: World, drafts: Drafts) -> None:
+    """The product and tax rate choices of the form and of a new row never name B's rows.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    pages = [
+        world.client.get(NEW),
+        world.client.get(drafts.edit(drafts.a_draft)),
+        world.client.post(ADD, {"row": ["0"]}, headers=HTMX),
+    ]
+    for response in pages:
+        body = response.content.decode()
+        assert "Product A" in body and "Rate A" in body
+        assert "Product B" not in body and "Rate B" not in body
+
+
+def test_a_tampered_session_tenant_reaches_no_editor_page(world: World, drafts: Drafts) -> None:
+    """With B in the session, every editor route sends ann to the picker.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = drafts.snapshot(drafts.b_draft)
+    for method, url in (
+        ("get", NEW),
+        ("post", NEW),
+        ("get", drafts.edit(drafts.b_draft)),
+        ("post", drafts.edit(drafts.b_draft)),
+        ("post", ADD),
+    ):
+        response = getattr(world.client, method)(url, drafts.post() if method == "post" else {})
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+        assert "Hidden Line" not in response.content.decode()
+    assert drafts.snapshot(drafts.b_draft) == before
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_in_the_editor(
+    world: World, drafts: Drafts
+) -> None:
+    """A superuser with B in the session cannot open or change B's draft.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = drafts.snapshot(drafts.b_draft)
+    assert world.client.get(drafts.edit(drafts.b_draft)).status_code == 302
+    assert world.client.post(drafts.edit(drafts.b_draft), drafts.post()).status_code == 302
+    assert world.client.post(NEW, drafts.post()).status_code == 302
+    assert drafts.snapshot(drafts.b_draft) == before
+
+
+def test_a_member_of_both_tenants_edits_only_the_active_tenants_draft(
+    world: World, drafts: Drafts
+) -> None:
+    """A user in A and B reaches B's draft only once B is active.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    assert world.client.get(drafts.edit(drafts.b_draft)).status_code == 404
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    assert world.client.get(drafts.edit(drafts.b_draft)).status_code == 200
+    assert world.client.get(drafts.edit(drafts.a_draft)).status_code == 404
+
+
+def test_a_viewer_gets_403_on_every_editor_route(world: World, drafts: Drafts) -> None:
+    """A read-only member of A cannot open the editor, save, or add a row, for any draft.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    before = drafts.snapshot(drafts.b_draft)
+    for draft in (drafts.a_draft, drafts.b_draft):
+        assert world.client.get(drafts.edit(draft)).status_code == 403
+        assert world.client.post(drafts.edit(draft), drafts.post()).status_code == 403
+    assert world.client.get(NEW).status_code == 403
+    assert world.client.post(NEW, drafts.post()).status_code == 403
+    assert world.client.post(ADD, {"row": ["0"]}).status_code == 403
+    assert drafts.snapshot(drafts.b_draft) == before
+
+
+def test_an_api_token_does_not_open_the_editor(world: World, drafts: Drafts) -> None:
+    """A token of B sent to the editor routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        drafts: Drafts of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_WRITE])
+    headers = {"Authorization": f"Bearer {raw}"}
+    for method, url in (
+        ("get", NEW),
+        ("post", NEW),
+        ("post", drafts.edit(drafts.b_draft)),
+        ("post", ADD),
+    ):
+        response = getattr(Client(), method)(url, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
