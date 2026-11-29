@@ -561,6 +561,8 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:review_proposal",
         "web:review_accept",
         "web:review_reject",
+        "web:review_reassign",
+        "web:review_undo",
     }
 )
 """Names of the project URLs that have isolation cases; add every new project URL name here.

@@ -17,6 +17,7 @@ from reconciliation.models import (
     MatchProposal,
     ReconciliationRun,
 )
+from reconciliation.services import accept_proposal
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant, TenantModel
 from tenancy.permissions import Permission, Principal
@@ -1816,6 +1817,38 @@ class Review:
             "a": self.new("a"),
             "b": self.new("b"),
         }
+        self.spare: dict[str, Any] = {"a": self.invoice("a"), "b": self.invoice("b")}
+
+    def invoice(self, label: str) -> Any:
+        """Issue an open invoice that no proposal holds, in a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The primary key of the invoice.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        with tenant_context(tenant.pk):
+            principal = Principal(tenant.pk, frozenset(Permission))
+            return issued_invoice(principal, Customer.objects.create(name="Spare"), 5000).pk
+
+    def applied(self, label: str) -> Any:
+        """Create a proposal that was accepted, so it can be undone, in a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The primary key of the proposal.
+        """
+        pk = self.new(label)
+        tenant = self.world.a if label == "a" else self.world.b
+        with tenant_context(tenant.pk):
+            accept_proposal(
+                Principal(tenant.pk, frozenset(Permission)), MatchProposal.objects.get(pk=pk)
+            )
+        return pk
 
     def new(self, label: str) -> Any:
         """Create one more pending proposal, with its invoice and transaction, in a tenant.
@@ -1844,9 +1877,10 @@ class Review:
             pk: Proposal to name, the first one of the tenant by default.
 
         Returns:
-            URL paths to GET, the queue first.
+            URL paths to GET: the queue, the proposal and its reassign page.
         """
-        return [REVIEW, f"{REVIEW}{pk or self.proposals[label]}/"]
+        key = pk or self.proposals[label]
+        return [REVIEW, f"{REVIEW}{key}/", f"{REVIEW}{key}/reassign/"]
 
     def writes(self, label: str, pk: Any = None) -> list[tuple[str, dict[str, Any]]]:
         """List the actions on a proposal of a tenant.
@@ -1856,10 +1890,16 @@ class Review:
             pk: Proposal to name, the first one of the tenant by default.
 
         Returns:
-            Pairs of URL path and posted data.
+            Pairs of URL path and posted data: accept, reject, undo and reassign to the spare
+            invoice of the tenant.
         """
         key = pk or self.proposals[label]
-        return [(f"{REVIEW}{key}/accept/", {}), (f"{REVIEW}{key}/reject/", {})]
+        return [
+            (f"{REVIEW}{key}/accept/", {}),
+            (f"{REVIEW}{key}/reject/", {}),
+            (f"{REVIEW}{key}/undo/", {}),
+            (f"{REVIEW}{key}/reassign/", {"invoices": [str(self.spare[label])]}),
+        ]
 
     def snapshot(self, label: str = "b") -> tuple[Any, ...]:
         """Capture what an action on a proposal could change in a tenant.
@@ -1921,9 +1961,9 @@ def test_a_guessed_proposal_id_of_another_tenant_is_a_404_on_every_route(
         review: Proposals of both tenants.
     """
     assert world.client.get(review.reads("a")[1]).status_code == 200
-    for action, data in (url for url in review.writes("a", review.new("a"))):
+    for action, data in review.writes("a", review.new("a"))[:2]:
         assert world.client.post(action, data).status_code == 302, action
-    for action, data in review.writes("a", review.new("a")):
+    for action, data in review.writes("a", review.new("a"))[:2]:
         assert world.client.post(action, data, headers=HTMX).status_code == 200, action
     before = review.snapshot()
     assert world.client.get(review.reads("b")[1]).status_code == 404
@@ -2070,3 +2110,79 @@ def test_an_api_token_does_not_open_the_review_pages(world: World, review: Revie
         assert response.status_code == 302, url
         assert response.headers["Location"].startswith("/accounts/login/"), url
     assert review.snapshot() == before
+
+
+def test_own_proposals_answer_on_reassign_and_undo_and_b_is_a_404(
+    world: World, review: Review
+) -> None:
+    """Ann reassigns and undoes in A, and B's ids are a 404 on both routes.
+
+    Her own ids answer first, so the 404s come from the tenant scoping and not from a
+    missing route.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    own = review.proposals["a"]
+    assert world.client.get(f"{REVIEW}{own}/reassign/").status_code == 200
+    reassign = {"invoices": [str(review.spare["a"])]}
+    assert world.client.post(f"{REVIEW}{own}/reassign/", reassign).status_code == 302
+    assert world.client.post(f"{REVIEW}{own}/undo/").status_code == 302
+    assert review.snapshot("a")[0][0][1] == "undone"
+    applied = review.applied("a")
+    assert world.client.post(f"{REVIEW}{applied}/undo/", headers=HTMX).status_code == 200
+    b_applied = review.applied("b")
+    before = review.snapshot()
+    b_reassign = {"invoices": [str(review.spare["b"])]}
+    urls = [
+        (f"{REVIEW}{review.proposals['b']}/reassign/", b_reassign),
+        (f"{REVIEW}{review.proposals['b']}/reassign/", reassign),
+        (f"{REVIEW}{b_applied}/undo/", {}),
+    ]
+    assert world.client.get(f"{REVIEW}{review.proposals['b']}/reassign/").status_code == 404
+    for url, data in urls:
+        assert world.client.post(url, data).status_code == 404, url
+        assert world.client.post(url, data, headers=HTMX).status_code == 404, url
+    assert review.snapshot() == before
+
+
+def test_reassign_never_takes_an_invoice_of_another_tenant(world: World, review: Review) -> None:
+    """A posted invoice id of the other tenant is an invalid choice, in either direction.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    before_a, before_b = review.snapshot("a"), review.snapshot("b")
+    url = f"{REVIEW}{review.proposals['a']}/reassign/"
+    response = world.client.post(url, {"invoices": [str(review.spare["b"])]})
+    assert response.status_code == 422
+    assert "Select a valid choice" in response.content.decode()
+    mixed = {"invoices": [str(review.spare["a"]), str(review.spare["b"])]}
+    assert world.client.post(url, mixed).status_code == 422
+    assert review.snapshot("a") == before_a and review.snapshot("b") == before_b
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    url_b = f"{REVIEW}{review.proposals['b']}/reassign/"
+    response = world.client.post(url_b, {"invoices": [str(review.spare["a"])]})
+    assert response.status_code == 422
+    assert review.snapshot("a") == before_a and review.snapshot("b") == before_b
+    own = world.client.post(url_b, {"invoices": [str(review.spare["b"])]})
+    assert own.status_code == 302
+    assert review.snapshot("b") != before_b and review.snapshot("a") == before_a
+
+
+def test_the_reassign_page_offers_only_the_active_tenants_invoices(
+    world: World, review: Review
+) -> None:
+    """Ann's form lists A's open invoice and nothing of B's.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+    """
+    body = world.client.get(f"{REVIEW}{review.proposals['a']}/reassign/").content.decode()
+    assert str(review.spare["a"]) in body
+    assert str(review.spare["b"]) not in body
+    assert "Secret" not in body
