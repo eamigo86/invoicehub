@@ -1,0 +1,15 @@
+<div id="run-status"{% if run.status == "pending" %} hx-get="{% url 'web:bank_run' run.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %} aria-live="polite">
+    <p class="text-sm font-medium text-slate-900">
+        {% if run.status == "pending" %}Running…{% elif run.status == "completed" %}Completed{% else %}Failed{% endif %}
+        <span class="font-normal text-slate-500">Requested {{ run.created_at|date:"M j, Y H:i T" }}{% if run.completed_at %}, finished {{ run.completed_at|date:"M j, Y H:i T" }}{% endif %}</span>
+    </p>
+    {% if run.error %}<p role="alert" class="mt-2 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{{ run.error }}</p>{% endif %}
+    <dl class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {% for label, value in counts %}
+            <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                <dt class="text-xs text-slate-500">{{ label }}</dt>
+                <dd class="mt-1 text-xl font-semibold tabular-nums text-slate-900">{{ value }}</dd>
+            </div>
+        {% endfor %}
+    </dl>
+</div>
