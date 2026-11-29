@@ -7,7 +7,7 @@ from accounts.models import User
 from billing.models import Customer
 from reconciliation.models import ReconciliationRun
 from tenancy.context import tenant_context
-from tenancy.models import Membership, Tenant
+from tenancy.models import Membership, Tenant, TenantModel
 from tenancy.permissions import Permission, Principal
 from tenancy.tokens import issue_token
 from tests.test_payments import issued_invoice
@@ -153,3 +153,247 @@ def test_an_api_token_does_not_open_the_dashboard(world: World) -> None:
     assert response.status_code == 302
     assert response.headers["Location"].startswith("/accounts/login/")
     assert "7,777.00" not in response.content.decode()
+
+
+class Kind:
+    """What the isolation cases need to know about one catalog page family.
+
+    Attributes:
+        path: URL prefix of the pages.
+        model: Model of the rows.
+        post: Valid form data that creates or replaces a row.
+        extra: Field values besides the name that a row needs.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        model: type[TenantModel],
+        post: dict[str, str],
+        extra: dict[str, int] | None = None,
+    ) -> None:
+        """Describe a family of pages.
+
+        Args:
+            path: URL prefix of the pages.
+            model: Model of the rows.
+            post: Valid form data that creates or replaces a row.
+            extra: Field values besides the name that a row needs.
+        """
+        self.path = path
+        self.model = model
+        self.post = post
+        self.extra = extra or {}
+
+    def make(self, tenant: Tenant, name: str) -> int:
+        """Create a row in a tenant.
+
+        Args:
+            tenant: Tenant that owns the row.
+            name: Name of the row.
+
+        Returns:
+            The primary key of the row.
+        """
+        with tenant_context(tenant.pk):
+            return self.model.objects.create(name=name, **self.extra).pk  # type: ignore[no-any-return]
+
+    def names(self, tenant: Tenant) -> list[str]:
+        """List the names of the rows of a tenant, leaving out the seed customer of the world.
+
+        Args:
+            tenant: Tenant to read.
+
+        Returns:
+            The names, sorted.
+        """
+        with tenant_context(tenant.pk):
+            rows = self.model.objects.exclude(name="Client")
+            return sorted(rows.values_list("name", flat=True))
+
+
+KINDS = {
+    "customer": Kind("/customers/", Customer, {"name": "Renamed", "country": "US"}),
+}
+
+
+@pytest.fixture(params=sorted(KINDS))
+def kind(request: pytest.FixtureRequest) -> Kind:
+    """Run a case once for each family of catalog pages.
+
+    Args:
+        request: Pytest request carrying the family key.
+
+    Returns:
+        The family.
+    """
+    return KINDS[request.param]
+
+
+@pytest.fixture
+def rows(world: World, kind: Kind) -> tuple[int, int]:
+    """Create a row in A and one in B.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+
+    Returns:
+        The primary keys of A's row and B's row.
+    """
+    return kind.make(world.a, "Alpha Row"), kind.make(world.b, "Hidden Row")
+
+
+def test_the_list_shows_only_the_active_tenants_rows(
+    world: World, kind: Kind, rows: tuple[int, int]
+) -> None:
+    """Ann sees A's row on the list and nothing of B's.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+        rows: Row of A and row of B.
+    """
+    body = world.client.get(kind.path).content.decode()
+    assert "Alpha Row" in body
+    assert "Hidden Row" not in body
+
+
+def test_a_guessed_id_of_another_tenant_is_a_404_for_every_action(
+    world: World, kind: Kind, rows: tuple[int, int]
+) -> None:
+    """Ann cannot open, edit or delete B's row by its id, and the row is left alone.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+        rows: Row of A and row of B.
+    """
+    _, foreign = rows
+    edit = f"{kind.path}{foreign}/edit/"
+    assert world.client.get(edit).status_code == 404
+    assert world.client.get(edit, headers={"HX-Request": "true"}).status_code == 404
+    assert world.client.post(edit, kind.post).status_code == 404
+    assert world.client.post(f"{kind.path}{foreign}/delete/").status_code == 404
+    assert kind.names(world.b) == ["Hidden Row"]
+
+
+def test_a_posted_tenant_field_does_not_move_a_row_to_another_tenant(
+    world: World, kind: Kind
+) -> None:
+    """Creating while A is active stores the row in A, whatever tenant the form names.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+    """
+    data = {**kind.post, "tenant": str(world.b.pk), "tenant_id": str(world.b.pk)}
+    assert world.client.post(f"{kind.path}new/", data).status_code == 302
+    assert kind.names(world.a) == ["Renamed"]
+    assert kind.names(world.b) == []
+
+
+def test_a_tampered_session_tenant_reaches_no_catalog_page(
+    world: World, kind: Kind, rows: tuple[int, int]
+) -> None:
+    """With B in the session, every page sends ann to the picker and shows nothing of B.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+        rows: Row of A and row of B.
+    """
+    _, foreign = rows
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    for method, url in (
+        ("get", kind.path),
+        ("get", f"{kind.path}new/"),
+        ("get", f"{kind.path}{foreign}/edit/"),
+        ("post", f"{kind.path}new/"),
+        ("post", f"{kind.path}{foreign}/edit/"),
+        ("post", f"{kind.path}{foreign}/delete/"),
+    ):
+        response = getattr(world.client, method)(url, kind.post)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+        assert "Hidden Row" not in response.content.decode()
+    assert kind.names(world.b) == ["Hidden Row"]
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_catalog(
+    world: World, kind: Kind, rows: tuple[int, int]
+) -> None:
+    """A superuser with B in the session still cannot read or change B's rows.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+        rows: Row of A and row of B.
+    """
+    _, foreign = rows
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    assert world.client.get(kind.path).status_code == 302
+    assert world.client.post(f"{kind.path}{foreign}/delete/").status_code == 302
+    assert kind.names(world.b) == ["Hidden Row"]
+
+
+def test_a_member_of_both_tenants_only_writes_to_the_active_one(
+    world: World, kind: Kind, rows: tuple[int, int]
+) -> None:
+    """A user in A and B who is active in A cannot reach B's row until switching to B.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+        rows: Row of A and row of B.
+    """
+    _, foreign = rows
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    assert world.client.post(f"{kind.path}{foreign}/delete/").status_code == 404
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    assert world.client.post(f"{kind.path}{foreign}/delete/").status_code == 302
+    assert kind.names(world.b) == []
+    assert kind.names(world.a) == ["Alpha Row"]
+
+
+def test_a_viewer_of_the_active_tenant_cannot_write(world: World, kind: Kind) -> None:
+    """A read-only member of A reads A's rows but every write is a 403.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+    """
+    row = kind.make(world.a, "Alpha Row")
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    assert world.client.get(kind.path).status_code == 200
+    assert world.client.post(f"{kind.path}new/", kind.post).status_code == 403
+    assert world.client.post(f"{kind.path}{row}/edit/", kind.post).status_code == 403
+    assert world.client.post(f"{kind.path}{row}/delete/").status_code == 403
+    assert kind.names(world.a) == ["Alpha Row"]
+
+
+def test_an_api_token_does_not_open_the_catalog(world: World, kind: Kind) -> None:
+    """A token of B sent to a catalog page is not a session.
+
+    Args:
+        world: Two-tenant world.
+        kind: Page family under test.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_WRITE])
+    response = Client().post(
+        f"{kind.path}new/", kind.post, headers={"Authorization": f"Bearer {raw}"}
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/accounts/login/")
+    assert kind.names(world.b) == []

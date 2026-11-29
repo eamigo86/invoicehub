@@ -1,0 +1,7 @@
+<td class="whitespace-nowrap px-4 py-3 text-right">
+    <a href="{% url catalog.edit_url row.pk %}" hx-get="{% url catalog.edit_url row.pk %}" hx-target="#catalog-panel" class="rounded-md px-2 py-1 text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Edit<span class="sr-only"> {{ row.name }}</span></a>
+    <form method="post" action="{% url catalog.delete_url row.pk %}" hx-post="{% url catalog.delete_url row.pk %}" hx-target="#catalog-table" hx-swap="outerHTML" hx-confirm="Delete {{ row.name }}?" class="inline">
+        {% csrf_token %}
+        <button type="submit" class="rounded-md px-2 py-1 text-red-700 hover:underline focus-visible:outline-2 focus-visible:outline-red-600">Delete<span class="sr-only"> {{ row.name }}</span></button>
+    </form>
+</td>
