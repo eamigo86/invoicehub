@@ -438,6 +438,7 @@ def invoices(request: HttpRequest) -> HttpResponse:
         "page": page,
         "rows": shown,
         "query": f"{filters.urlencode()}&" if filters else "",
+        "can_write": has_permission(principal, Permission.INVOICES_WRITE),
     }
     template = "web/_invoice_table.html" if _is_htmx(request) else "web/invoice_list.html"
     return render(request, template, context, status=status)
@@ -505,6 +506,9 @@ def invoice_detail(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         "credited": invoice.credited_total(),
         "balance": invoice.balance_due() if _has_balance(invoice) else None,
         "pdf_ready": bool(invoice.pdf),
+        "can_edit": invoice.kind == Invoice.Kind.INVOICE
+        and invoice.status == Invoice.Status.DRAFT
+        and has_permission(request_principal(request), Permission.INVOICES_WRITE),
     }
     return render(request, "web/invoice_detail.html", context)
 

@@ -1,7 +1,10 @@
 {% extends "web/base.html" %}
 {% block title %}Invoices{% endblock title %}
 {% block content %}
-    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Invoices</h1>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Invoices</h1>
+        {% if can_write %}<a href="{% url 'web:invoice_new' %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">New draft</a>{% endif %}
+    </div>
     <form method="get" action="{% url 'web:invoices' %}" hx-get="{% url 'web:invoices' %}" hx-target="#invoice-table" hx-swap="outerHTML" hx-push-url="true" hx-trigger="change, submit" class="mt-6 grid gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-4">
         <div><label for="{{ form.status.id_for_label }}" class="text-sm font-medium text-slate-700">Status</label>{{ form.status }}</div>
         <div><label for="{{ form.kind.id_for_label }}" class="text-sm font-medium text-slate-700">Kind</label>{{ form.kind }}</div>

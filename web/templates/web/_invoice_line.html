@@ -1,0 +1,34 @@
+<tr>
+    <td class="min-w-48 px-3 py-2 align-top">
+        <input type="hidden" name="row" value="{{ line.index }}">
+        <label for="{{ line.description.id_for_label }}" class="sr-only">Description</label>{{ line.description }}
+        {% for error in line.description.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+    </td>
+    <td class="min-w-36 px-3 py-2 align-top">
+        <label for="{{ line.product.id_for_label }}" class="sr-only">Product</label>{{ line.product }}
+        {% for error in line.product.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+    </td>
+    <td class="w-28 px-3 py-2 align-top">
+        <label for="{{ line.quantity.id_for_label }}" class="sr-only">Quantity</label>{{ line.quantity }}
+        {% for error in line.quantity.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+    </td>
+    <td class="w-32 px-3 py-2 align-top">
+        <label for="{{ line.price.id_for_label }}" class="sr-only">Unit price</label>{{ line.price }}
+        {% for error in line.price.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+    </td>
+    <td class="w-24 px-3 py-2 align-top">
+        <label for="{{ line.discount.id_for_label }}" class="sr-only">Discount %</label>{{ line.discount }}
+        {% for error in line.discount.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+    </td>
+    <td class="min-w-36 px-3 py-2 align-top text-sm text-slate-700">
+        {% if line.tax_rates.field.queryset %}
+            <fieldset><legend class="sr-only">Taxes</legend>{{ line.tax_rates }}</fieldset>
+        {% else %}
+            <span class="text-slate-500">No tax rates</span>
+        {% endif %}
+        {% for error in line.tax_rates.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+    </td>
+    <td class="px-3 py-2 align-top">
+        <button type="submit" name="remove_line" value="{{ line.index }}" formnovalidate class="rounded-md px-2 py-2 text-sm text-red-700 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-red-600">Remove<span class="sr-only"> line</span></button>
+    </td>
+</tr>

@@ -6,8 +6,13 @@ from typing import Any
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import QuerySet
+from django.forms.utils import ErrorDict
+from django.http import QueryDict
 
-from billing.models import Customer, Invoice, Product
+from billing.models import Customer, Invoice, InvoiceLine, Product, TaxRate
+from billing.pdf import format_basis_points
+from billing.services import DraftLine
+from core.models import Currency
 
 CONTROL = (
     "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm "
@@ -172,3 +177,183 @@ class InvoiceFilterForm(forms.Form):
             if self.cleaned_data[name]
         }
         return rows.filter(**wanted)
+
+
+class DraftForm(forms.Form):
+    """The header of a draft invoice: who is invoiced, in which currency, and until when.
+
+    The customer choices come from the customers the member may read, so the id of a customer
+    of another tenant is an invalid choice. The issue date is not edited: the services set it
+    when the invoice is issued.
+    """
+
+    customer: "forms.ModelChoiceField[Customer]" = forms.ModelChoiceField(queryset=None)
+    currency = forms.ChoiceField(
+        choices=[("", "Company default"), *Currency.choices], required=False
+    )
+    due_date = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    notes = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 3}))
+
+    def __init__(
+        self,
+        data: Any,
+        customers: QuerySet[Customer],
+        initial: dict[str, Any] | None = None,
+    ) -> None:
+        """Bind the posted data and limit the customer choices.
+
+        Args:
+            data: Posted data, or None for an unbound form.
+            customers: Customers the member may read.
+            initial: Values to show when the form is not bound.
+        """
+        super().__init__(data, initial=initial)
+        self.fields["customer"].queryset = customers  # type: ignore[attr-defined]
+        for field in self.fields.values():
+            field.widget.attrs["class"] = CONTROL
+
+
+class LineForm(forms.Form):
+    """One row of the lines table: description, quantity, price, discount and taxes.
+
+    The price is typed in decimal units and the discount as a percentage; both are parsed with
+    Decimal and stored as integer cents and basis points, so no float is involved. The product
+    and tax rate choices come from the rows the member may read.
+
+    Attributes:
+        index: Number that identifies the row in the posted data.
+    """
+
+    description = forms.CharField(max_length=500)
+    product: "forms.ModelChoiceField[Product]" = forms.ModelChoiceField(
+        queryset=None, required=False
+    )
+    quantity = forms.DecimalField(
+        min_value=Decimal(0), max_digits=12, decimal_places=3, initial=Decimal(1)
+    )
+    price = forms.DecimalField(min_value=Decimal(0), max_digits=14, decimal_places=2)
+    discount = forms.DecimalField(
+        min_value=Decimal(0),
+        max_value=Decimal(100),
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        label="Discount %",
+    )
+    tax_rates: "forms.ModelMultipleChoiceField[TaxRate]" = forms.ModelMultipleChoiceField(
+        queryset=None, required=False, widget=forms.CheckboxSelectMultiple
+    )
+
+    def __init__(
+        self,
+        data: Any,
+        index: int,
+        products: QuerySet[Product],
+        rates: QuerySet[TaxRate],
+        initial: dict[str, Any] | None = None,
+    ) -> None:
+        """Bind the posted data of the row and limit the choices.
+
+        Args:
+            data: Posted data, or None for an unbound row.
+            index: Number of the row in the posted data.
+            products: Products the member may read.
+            rates: Tax rates the member may read.
+            initial: Values to show when the row is not bound.
+        """
+        super().__init__(data, prefix=f"line-{index}", initial=initial)
+        self.index = index
+        self.fields["product"].queryset = products  # type: ignore[attr-defined]
+        rate_field: Any = self.fields["tax_rates"]
+        rate_field.queryset = rates
+        rate_field.label_from_instance = lambda rate: (
+            f"{rate.name} ({format_basis_points(rate.rate_bp)})"
+        )
+        for name, field in self.fields.items():
+            if name != "tax_rates":
+                field.widget.attrs["class"] = CONTROL
+
+    def draft_line(self) -> DraftLine:
+        """Convert the validated row into the line the billing services save.
+
+        Returns:
+            The line, with the price in cents and the discount in basis points.
+        """
+        data = self.cleaned_data
+        return DraftLine(
+            description=data["description"],
+            quantity=data["quantity"],
+            unit_price=int(data["price"].scaleb(2)),
+            discount_bp=int((data["discount"] or Decimal(0)).scaleb(2)),
+            tax_rates=tuple(data["tax_rates"]),
+            product=data["product"],
+        )
+
+
+def row_indexes(data: QueryDict) -> list[int]:
+    """Read the numbers of the rows the page posted, in order.
+
+    Args:
+        data: Posted data.
+
+    Returns:
+        The distinct row numbers; markers that are not numbers are ignored.
+    """
+    marks = [mark for mark in data.getlist("row") if mark.isdecimal()]
+    return list(dict.fromkeys(int(mark) for mark in marks))
+
+
+def bound_lines(
+    data: QueryDict, products: QuerySet[Product], rates: QuerySet[TaxRate]
+) -> list[LineForm]:
+    """Bind one form to each row that was posted.
+
+    Args:
+        data: Posted data.
+        products: Products the member may read.
+        rates: Tax rates the member may read.
+
+    Returns:
+        The row forms, in the posted order.
+    """
+    return [LineForm(data, index, products, rates) for index in row_indexes(data)]
+
+
+def stored_lines(
+    lines: QuerySet[InvoiceLine], products: QuerySet[Product], rates: QuerySet[TaxRate]
+) -> list[LineForm]:
+    """Build the unbound row forms that show the lines of a stored draft.
+
+    Args:
+        lines: Stored lines of the draft.
+        products: Products the member may read.
+        rates: Tax rates the member may read.
+
+    Returns:
+        One form per line, numbered from zero.
+    """
+    forms_ = []
+    for index, line in enumerate(lines.order_by("position")):
+        initial = {
+            "description": line.description,
+            "product": line.product_id,
+            "quantity": line.quantity,
+            "price": Decimal(line.unit_price).scaleb(-2),
+            "discount": Decimal(line.discount_bp).scaleb(-2),
+            "tax_rates": [tax.tax_rate_id for tax in line.taxes.all() if tax.tax_rate_id],
+        }
+        forms_.append(LineForm(None, index, products, rates, initial))
+    return forms_
+
+
+def silence(*checked: forms.Form) -> None:
+    """Validate bound forms and drop their errors, for a response that is not a save.
+
+    Adding or removing a row re-renders what was typed; half-filled rows must not complain yet.
+
+    Args:
+        *checked: Bound forms to quiet.
+    """
+    for form in checked:
+        form.full_clean()
+        form._errors = ErrorDict()  # type: ignore[attr-defined]
