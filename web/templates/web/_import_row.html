@@ -1,0 +1,11 @@
+<tr id="import-{{ row.pk }}"{% if row.status == "pending" %} hx-get="{% url 'web:bank_import' row.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+    <th scope="row" class="px-4 py-3 text-left font-medium text-slate-900">{{ row.bank_account.name }}</th>
+    <td class="whitespace-nowrap px-4 py-3 text-slate-600">{{ row.created_at|date:"M j, Y H:i T" }}</td>
+    <td class="px-4 py-3 text-slate-600">
+        {% if row.status == "pending" %}Importing…{% elif row.status == "completed" %}Completed{% else %}Failed{% endif %}
+        {% if row.error %}<p class="mt-1 text-sm text-red-700">{{ row.error }}</p>{% endif %}
+    </td>
+    <td class="px-4 py-3 text-right tabular-nums text-slate-900">{{ row.rows_read }}</td>
+    <td class="px-4 py-3 text-right tabular-nums text-slate-900">{{ row.duplicates }}</td>
+    <td class="px-4 py-3 text-right tabular-nums text-slate-900">{{ row.imported }}</td>
+</tr>

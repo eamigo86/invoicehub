@@ -57,6 +57,38 @@ def list_reconciliation_runs(principal: Principal | None) -> QuerySet[Reconcilia
     return ReconciliationRun.objects.all()
 
 
+def list_bank_accounts(principal: Principal | None) -> QuerySet[BankAccount]:
+    """Return the bank accounts the principal may read in the current tenant.
+
+    Reading needs the invoice read permission, since there is no reconciliation read
+    permission: a viewer may look at the accounts but not change them.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        A queryset of the bank accounts of the current tenant.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    return BankAccount.objects.all()
+
+
+def list_statement_imports(principal: Principal | None) -> QuerySet[BankStatementImport]:
+    """Return the bank statement imports the principal may read in the current tenant.
+
+    Reading needs the invoice read permission, since there is no reconciliation read
+    permission: a viewer may follow an import but not upload one.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        A queryset of the statement imports of the current tenant.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    return BankStatementImport.objects.all()
+
+
 def list_match_proposals(principal: Principal | None) -> QuerySet[MatchProposal]:
     """Return the match proposals the principal may read in the current tenant.
 

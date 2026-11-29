@@ -549,6 +549,11 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:invoice_send",
         "web:invoice_credit_note",
         "web:invoice_payment",
+        "web:bank_accounts",
+        "web:bank_account_new",
+        "web:bank_account_edit",
+        "web:bank_account_upload",
+        "web:bank_import",
     }
 )
 """Names of the project URLs that have isolation cases; add every new project URL name here.
@@ -639,6 +644,8 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
         "reconciliation.services.undo_proposal",
         "reconciliation.services.list_reconciliation_runs",
         "reconciliation.services.list_match_proposals",
+        "reconciliation.services.list_bank_accounts",
+        "reconciliation.services.list_statement_imports",
         "reconciliation.services.reconciliation_summary",
     }
 )

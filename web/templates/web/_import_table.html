@@ -1,0 +1,17 @@
+<div class="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+    <table class="min-w-full divide-y divide-slate-200 text-sm">
+        <thead class="bg-slate-50 text-left text-slate-500">
+            <tr>
+                <th scope="col" class="px-4 py-3 font-medium">Account</th>
+                <th scope="col" class="px-4 py-3 font-medium">Uploaded</th>
+                <th scope="col" class="px-4 py-3 font-medium">Status</th>
+                <th scope="col" class="px-4 py-3 text-right font-medium">Rows</th>
+                <th scope="col" class="px-4 py-3 text-right font-medium">Duplicates</th>
+                <th scope="col" class="px-4 py-3 text-right font-medium">Imported</th>
+            </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+            {% for row in imports %}{% include "web/_import_row.html" %}{% endfor %}
+        </tbody>
+    </table>
+</div>

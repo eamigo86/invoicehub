@@ -62,8 +62,10 @@ from reconciliation.models import (
 from reconciliation.services import (
     accept_proposal,
     create_import,
+    list_bank_accounts,
     list_match_proposals,
     list_reconciliation_runs,
+    list_statement_imports,
     reassign_proposal,
     reconciliation_summary,
     reject_proposal,
@@ -1105,6 +1107,30 @@ def test_b_cannot_list_the_runs_and_proposals_of_a(tenants: tuple[Tenant, Tenant
         with tenant_context(tenant.pk):
             assert list(list_match_proposals(owner_of(tenant))) == [proposal]
             assert list(list_reconciliation_runs(owner_of(tenant))) == [proposal.run]
+
+
+def test_b_cannot_list_the_bank_accounts_and_imports_of_a(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """Under each tenant, the bank read services return only its own accounts and imports.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    rows = {}
+    for tenant in (a, b):
+        with tenant_context(tenant.pk):
+            account = make_account()
+            statement = BankStatementImport.objects.create(
+                bank_account=account, file_sha256="a" * 64, mapping={}
+            )
+            rows[tenant.pk] = (account, statement)
+    for tenant in (a, b):
+        account, statement = rows[tenant.pk]
+        with tenant_context(tenant.pk):
+            assert list(list_bank_accounts(owner_of(tenant))) == [account]
+            assert list(list_statement_imports(owner_of(tenant))) == [statement]
 
 
 def test_the_summaries_of_a_and_b_only_count_their_own_rows(

@@ -4,13 +4,14 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 
 from accounts.models import User
 from billing.models import Customer, Invoice, InvoiceEmail, Payment, Product, TaxRate
 from billing.services import DraftLine, save_draft, send_invoice
 from billing.tasks import render_invoice_pdf
-from reconciliation.models import ReconciliationRun
+from reconciliation.models import BankAccount, BankStatementImport, ReconciliationRun
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant, TenantModel
 from tenancy.permissions import Permission, Principal
@@ -1276,3 +1277,296 @@ def test_the_sends_of_another_tenant_are_never_listed(world: World, actions: Act
     page = world.client.get(f"/invoices/{actions.issued['a']}/").content.decode()
     assert "secret@b.test" not in page
     assert "Not sent yet" in page
+
+
+BANK_FORM = {
+    "name": "Hijack",
+    "account_identifier": "0000",
+    "currency": "USD",
+    "date_column": "Date",
+    "amount_column": "Amount",
+    "description_column": "Memo",
+    "date_format": "%m/%d/%Y",
+}
+STATEMENT = b"Date,Amount,Memo\n01/31/2026,1000.00,Rent\n"
+
+
+class Bank:
+    """The bank rows of each tenant and the requests that try to reach B's.
+
+    Attributes:
+        world: Two-tenant world.
+        accounts: Primary key of the account of each tenant, by label.
+        imports: Primary key of the import of each tenant, by label.
+    """
+
+    def __init__(self, world: World) -> None:
+        """Create an account with a pending import in each tenant.
+
+        Args:
+            world: Two-tenant world.
+        """
+        self.world = world
+        self.accounts: dict[str, Any] = {}
+        self.imports: dict[str, Any] = {}
+        for label, tenant, name in (("a", world.a, "Alpha Bank"), ("b", world.b, "Secret Bank")):
+            with tenant_context(tenant.pk):
+                account = BankAccount.objects.create(
+                    name=name,
+                    account_identifier="1234",
+                    date_column="Date",
+                    amount_column="Amount",
+                    description_column="Memo",
+                )
+                self.accounts[label] = account.pk
+                row = BankStatementImport.objects.create(
+                    bank_account=account, file_sha256="a" * 64, mapping={}
+                )
+                self.imports[label] = row.pk
+
+    def reads(self, label: str) -> list[str]:
+        """List the pages that show the rows of a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            URL paths to GET.
+        """
+        return [
+            "/bank/",
+            f"/bank/{self.accounts[label]}/edit/",
+            f"/bank/imports/{self.imports[label]}/",
+        ]
+
+    def writes(self, label: str) -> list[tuple[str, dict[str, Any]]]:
+        """Build one write request against each account of a tenant, plus the creation form.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            Pairs of a URL and the posted data.
+        """
+        return [
+            ("/bank/new/", BANK_FORM),
+            (f"/bank/{self.accounts[label]}/edit/", {**BANK_FORM, "name": f"Renamed {label}"}),
+            (
+                f"/bank/{self.accounts[label]}/upload/",
+                {"file": SimpleUploadedFile("evil.csv", STATEMENT, "text/csv")},
+            ),
+        ]
+
+    def snapshot(self, label: str = "b") -> tuple[list[str], int]:
+        """Describe what the bank pages change in a tenant.
+
+        Args:
+            label: Tenant label, a or b.
+
+        Returns:
+            The account names and the number of imports.
+        """
+        tenant = self.world.a if label == "a" else self.world.b
+        with tenant_context(tenant.pk):
+            names = sorted(BankAccount.objects.values_list("name", flat=True))
+            return names, BankStatementImport.objects.count()
+
+
+@pytest.fixture
+def bank(world: World) -> Bank:
+    """Prepare the bank rows of both tenants.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The prepared rows.
+    """
+    return Bank(world)
+
+
+def test_the_bank_page_shows_only_the_active_tenants_rows(world: World, bank: Bank) -> None:
+    """Ann sees A's account and import and nothing of B's, on the page and in the fragment.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    body = world.client.get("/bank/").content.decode()
+    assert "Alpha Bank" in body
+    assert "Secret Bank" not in body
+    assert str(bank.imports["b"]) not in body
+    fragment = world.client.get(f"/bank/imports/{bank.imports['a']}/", headers=HTMX)
+    assert "Alpha Bank" in fragment.content.decode()
+
+
+def test_a_guessed_id_of_another_tenant_is_a_404_on_every_bank_route(
+    world: World, bank: Bank
+) -> None:
+    """Ann cannot open, edit, upload into or poll B's account or import by its id.
+
+    Her own ids answer, so the 404s come from the tenant scoping and not from a missing route.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    for url in bank.reads("a")[1:]:
+        assert world.client.get(url).status_code == 200, url
+    before = bank.snapshot()
+    for url in bank.reads("b")[1:]:
+        assert world.client.get(url).status_code == 404, url
+        assert world.client.get(url, headers=HTMX).status_code == 404, url
+    for url, data in bank.writes("b")[1:]:
+        assert world.client.post(url, data).status_code == 404, url
+        assert world.client.post(url, data, headers=HTMX).status_code == 404, url
+    assert bank.snapshot() == before
+
+
+def test_a_posted_account_or_tenant_never_moves_an_upload_to_b(world: World, bank: Bank) -> None:
+    """Posting B's account id or tenant to A's upload URL stores the import in A's account.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    before = bank.snapshot()
+    file = SimpleUploadedFile("s.csv", STATEMENT, "text/csv")
+    data = {
+        "file": file,
+        "bank_account": str(bank.accounts["b"]),
+        "tenant": str(world.b.pk),
+        "tenant_id": str(world.b.pk),
+    }
+    assert world.client.post(f"/bank/{bank.accounts['a']}/upload/", data).status_code == 302
+    assert bank.snapshot() == before
+    with tenant_context(world.a.pk):
+        stored = BankStatementImport.objects.exclude(pk=bank.imports["a"]).get()
+        assert (stored.bank_account_id, stored.tenant_id) == (bank.accounts["a"], world.a.pk)
+    created = {**BANK_FORM, "tenant": str(world.b.pk), "tenant_id": str(world.b.pk)}
+    assert world.client.post("/bank/new/", created).status_code == 302
+    assert bank.snapshot() == before
+    assert bank.snapshot("a")[0] == ["Alpha Bank", "Hijack"]
+
+
+def test_a_tampered_session_tenant_reaches_no_bank_page(world: World, bank: Bank) -> None:
+    """With B in the session, every bank route sends ann to the picker and changes nothing.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = bank.snapshot()
+    for url in bank.reads("b"):
+        response = world.client.get(url)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+        assert "Secret Bank" not in response.content.decode()
+    for url, data in bank.writes("b"):
+        response = world.client.post(url, data)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/tenants/?next="), url
+    assert bank.snapshot() == before
+
+
+def test_a_superuser_who_is_not_a_member_gets_no_bypass_on_the_bank_pages(
+    world: World, bank: Bank
+) -> None:
+    """A superuser with B in the session can neither read nor change B's bank rows.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    staff = User.objects.create_superuser("root", "root@example.com", "pw")
+    world.client.force_login(staff)
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = bank.snapshot()
+    for url in bank.reads("b"):
+        assert world.client.get(url).status_code == 302, url
+    for url, data in bank.writes("b"):
+        assert world.client.post(url, data).status_code == 302, url
+    assert bank.snapshot() == before
+
+
+def test_a_member_of_both_tenants_reaches_only_the_active_ones_bank_rows(
+    world: World, bank: Bank
+) -> None:
+    """A user in A and B reaches B's rows once B is active, and then not A's.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    before = bank.snapshot()
+    for url in bank.reads("b")[1:]:
+        assert world.client.get(url).status_code == 404, url
+    for url, data in bank.writes("b")[1:]:
+        assert world.client.post(url, data).status_code == 404, url
+    assert bank.snapshot() == before
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    for url in bank.reads("b"):
+        assert world.client.get(url).status_code == 200, url
+    for url, data in bank.writes("b"):
+        assert world.client.post(url, data).status_code == 302, url
+    assert bank.snapshot() == (["Hijack", "Renamed b"], 2)
+    before_a = bank.snapshot("a")
+    for url in bank.reads("a")[1:]:
+        assert world.client.get(url).status_code == 404, url
+    for url, data in bank.writes("a")[1:]:
+        assert world.client.post(url, data).status_code == 404, url
+    assert bank.snapshot("a") == before_a
+
+
+def test_a_viewer_reads_the_bank_page_and_gets_403_on_every_write(world: World, bank: Bank) -> None:
+    """A read-only member of A reads A's rows, and no write works on A's or B's.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    viewer = User.objects.create_user("vera", "vera@example.com", "pw")
+    Membership.objects.create(user=viewer, tenant=world.a, role=Membership.Role.VIEWER)
+    world.client.force_login(viewer)
+    world.client.post(f"/tenants/{world.a.pk}/select/")
+    assert world.client.get("/bank/").status_code == 200
+    assert world.client.get(f"/bank/imports/{bank.imports['a']}/").status_code == 200
+    assert world.client.get(f"/bank/imports/{bank.imports['b']}/").status_code == 404
+    before = {label: bank.snapshot(label) for label in "ab"}
+    for label in "ab":
+        assert world.client.get(bank.reads(label)[1]).status_code == 403
+        for url, data in bank.writes(label):
+            assert world.client.post(url, data).status_code == 403, url
+            assert world.client.post(url, data, headers=HTMX).status_code == 403, url
+    assert {label: bank.snapshot(label) for label in "ab"} == before
+
+
+def test_an_api_token_does_not_open_the_bank_pages(world: World, bank: Bank) -> None:
+    """A token of B sent to the bank routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        bank: Rows of both tenants.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(
+            owner, "web", [Permission.INVOICES_READ, Permission.RECONCILIATION_WRITE]
+        )
+    headers = {"Authorization": f"Bearer {raw}"}
+    before = bank.snapshot()
+    for url in bank.reads("b"):
+        response = Client().get(url, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    for url, data in bank.writes("b"):
+        response = Client().post(url, data, headers=headers)
+        assert response.status_code == 302, url
+        assert response.headers["Location"].startswith("/accounts/login/"), url
+    assert bank.snapshot() == before

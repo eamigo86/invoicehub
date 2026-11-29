@@ -1,0 +1,58 @@
+{% extends "web/base.html" %}
+{% block title %}Bank{% endblock title %}
+{% block content %}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Bank accounts</h1>
+        {% if can_write %}
+            <a href="{% url 'web:bank_account_new' %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">New bank account</a>
+        {% endif %}
+    </div>
+    <div class="mt-6">
+        {% if accounts %}
+            <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+                <table class="min-w-full divide-y divide-slate-200 text-sm">
+                    <thead class="bg-slate-50 text-left text-slate-500">
+                        <tr>
+                            <th scope="col" class="px-4 py-3 font-medium">Name</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Account</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Currency</th>
+                            {% if can_write %}<th scope="col" class="px-4 py-3 font-medium">Upload a CSV statement</th>{% endif %}
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for account in accounts %}
+                            <tr>
+                                <th scope="row" class="px-4 py-3 text-left font-medium text-slate-900">{{ account.name }}{% if can_write %} <a href="{% url 'web:bank_account_edit' account.pk %}" class="ml-2 rounded-md px-2 py-1 text-sm font-normal text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Edit<span class="sr-only"> {{ account.name }}</span></a>{% endif %}</th>
+                                <td class="px-4 py-3 text-slate-600">{{ account.account_identifier }}</td>
+                                <td class="px-4 py-3 text-slate-600">{{ account.currency }}</td>
+                                {% if can_write %}
+                                    <td class="px-4 py-3">
+                                        <form method="post" action="{% url 'web:bank_account_upload' account.pk %}" enctype="multipart/form-data" class="flex flex-wrap items-center gap-2">
+                                            {% csrf_token %}
+                                            <label for="file-{{ account.pk }}" class="sr-only">Statement file for {{ account.name }}</label>
+                                            <input type="file" name="file" id="file-{{ account.pk }}" accept=".csv,text/csv" required class="text-sm text-slate-700">
+                                            <button type="submit" class="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Upload</button>
+                                        </form>
+                                        {% if account.pk == upload_account %}
+                                            <div role="alert" class="mt-2 text-sm text-red-700">{% for reason in upload_errors %}<p>{{ reason }}</p>{% endfor %}</div>
+                                        {% endif %}
+                                    </td>
+                                {% endif %}
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">No bank accounts yet</p>
+        {% endif %}
+    </div>
+    <h2 class="mt-10 text-lg font-semibold text-slate-900">Statement imports</h2>
+    <div class="mt-4" aria-live="polite">
+        {% if imports %}
+            {% include "web/_import_table.html" %}
+        {% else %}
+            <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">No statements uploaded yet</p>
+        {% endif %}
+    </div>
+{% endblock content %}

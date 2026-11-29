@@ -15,7 +15,13 @@ from billing.services import (
     list_tax_rates,
     send_invoice,
 )
-from reconciliation.services import list_match_proposals, list_reconciliation_runs
+from reconciliation.models import BankAccount, BankStatementImport
+from reconciliation.services import (
+    list_bank_accounts,
+    list_match_proposals,
+    list_reconciliation_runs,
+    list_statement_imports,
+)
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.test_payments import issued_invoice, pay
@@ -31,6 +37,8 @@ READ_SERVICES: list[Callable[[Principal | None], Any]] = [
     list_tax_rates,
     list_reconciliation_runs,
     list_match_proposals,
+    list_bank_accounts,
+    list_statement_imports,
 ]
 
 
@@ -54,13 +62,14 @@ def test_a_read_service_requires_invoices_read(
 
 
 def test_the_read_services_return_the_rows_of_the_tenant(
-    tenant: Tenant, customer: Customer
+    tenant: Tenant, customer: Customer, account: BankAccount
 ) -> None:
     """A principal holding invoices:read gets every row of each kind.
 
     Args:
         tenant: Active tenant.
         customer: Customer of the active tenant.
+        account: Bank account of the active tenant.
     """
     reader = Principal(tenant.pk, frozenset({Permission.INVOICES_READ}))
     writer = Principal(tenant.pk, frozenset({Permission.INVOICES_WRITE}))
@@ -70,6 +79,9 @@ def test_the_read_services_return_the_rows_of_the_tenant(
     email = send_invoice(writer, invoice, "key-1", ["a@example.com"])
     rate = TaxRate.objects.create(name="Austin", rate_bp=825)
     proposal = propose("1-1", [], [])
+    statement = BankStatementImport.objects.create(
+        bank_account=account, file_sha256="a" * 64, mapping={}
+    )
     assert list(list_customers(reader)) == [customer]
     assert list(list_products(reader)) == [product]
     assert list(list_payments(reader)) == [payment]
@@ -77,3 +89,5 @@ def test_the_read_services_return_the_rows_of_the_tenant(
     assert list(list_tax_rates(reader)) == [rate]
     assert list(list_reconciliation_runs(reader)) == [proposal.run]
     assert list(list_match_proposals(reader)) == [proposal]
+    assert list(list_bank_accounts(reader)) == [account]
+    assert list(list_statement_imports(reader)) == [statement]

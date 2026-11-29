@@ -1,0 +1,7 @@
+{% extends "web/base.html" %}
+{% block title %}Statement import{% endblock title %}
+{% block content %}
+    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Statement import</h1>
+    <div class="mt-6" aria-live="polite">{% include "web/_import_table.html" %}</div>
+    <p class="mt-6 text-sm"><a href="{% url 'web:bank_accounts' %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Back to the bank page</a></p>
+{% endblock content %}
