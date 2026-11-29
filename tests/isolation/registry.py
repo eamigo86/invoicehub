@@ -572,6 +572,9 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:series_new",
         "web:series_edit",
         "web:series_delete",
+        "web:tokens",
+        "web:token_new",
+        "web:token_revoke",
     }
 )
 """Names of the project URLs that have isolation cases; add every new project URL name here.
@@ -637,6 +640,7 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
         "billing.services.list_tax_rates",
         "billing.services.list_series",
         "billing.services.get_issuer",
+        "tenancy.tokens.list_api_tokens",
         "billing.services.save_customer",
         "billing.services.delete_customer",
         "billing.services.update_issuer",

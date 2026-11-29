@@ -9,7 +9,7 @@ from django.http import Http404
 from accounts.models import User
 from tenancy.models import ApiToken, Membership, Tenant
 from tenancy.permissions import TOKEN_SCOPES, Permission, Principal
-from tenancy.tokens import authenticate_token, issue_token, revoke_token
+from tenancy.tokens import authenticate_token, issue_token, list_api_tokens, revoke_token
 
 pytestmark = pytest.mark.django_db
 
@@ -181,3 +181,18 @@ def test_a_given_plaintext_still_needs_tokens_manage_and_the_prefix() -> None:
     with pytest.raises(ValidationError):
         issue_token(principal, "demo", [READ], plaintext="no-prefix")
     assert not ApiToken.objects.exists()
+
+
+def test_list_api_tokens_returns_only_the_tenants_tokens_and_needs_tokens_manage() -> None:
+    """The read service lists the tokens of the principal tenant, revoked ones too."""
+    principal, _ = admin_of("A")
+    other, _ = admin_of("B")
+    mine, _ = issue_token(principal, "mine", [READ])
+    revoked, _ = issue_token(principal, "old", [READ])
+    revoke_token(principal, revoked.pk)
+    issue_token(other, "theirs", [READ])
+    assert set(list_api_tokens(principal)) == {mine, revoked}
+    reader = Principal(principal.tenant_id, frozenset({Permission.INVOICES_READ}))
+    for refused in (reader, None):
+        with pytest.raises(PermissionDenied):
+            list_api_tokens(refused)

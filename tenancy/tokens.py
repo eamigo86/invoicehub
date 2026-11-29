@@ -8,6 +8,7 @@ import hashlib
 import secrets
 
 from django.core.exceptions import ValidationError
+from django.db.models import QuerySet
 from django.http import Http404
 from django.utils import timezone
 
@@ -82,6 +83,26 @@ def issue_token(
         allow_introspection=allow_introspection,
     )
     return token, plaintext
+
+
+def list_api_tokens(principal: Principal | None) -> QuerySet[ApiToken]:
+    """Return the API tokens of the principal's own tenant, revoked ones included.
+
+    Tokens carry no Row-Level Security, so the tenant filter here is the only scoping.
+
+    Args:
+        principal: Acting principal, who needs tokens:manage or PermissionDenied is raised.
+
+    Returns:
+        A queryset of the tokens of the tenant, newest first.
+    """
+    require_permission(principal, Permission.TOKENS_MANAGE)
+    assert principal is not None
+    return (
+        ApiToken.objects.filter(tenant_id=principal.tenant_id)
+        .select_related("created_by")
+        .order_by("-created_at", "-pk")
+    )
 
 
 def revoke_token(principal: Principal | None, token_id: int) -> ApiToken:

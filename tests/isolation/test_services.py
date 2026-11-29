@@ -78,6 +78,7 @@ from reconciliation.services import (
 from tenancy.context import TenantMismatch, tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
+from tenancy.tokens import issue_token, list_api_tokens
 from tests.test_payments import issued_invoice
 from tests.test_reconciliation_apply import propose
 from tests.test_reconciliation_engine import make_tx
@@ -1127,6 +1128,26 @@ def test_a_principal_of_a_cannot_read_the_issuer_or_series_while_b_is_current(
             list_series(owner_of(a))
         with pytest.raises(PermissionDenied):
             get_issuer(owner_of(a))
+
+
+def test_b_cannot_list_the_api_tokens_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under each tenant, the token read service returns only its own tokens, and A's is refused.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    tokens = {}
+    for tenant in (a, b):
+        with tenant_context(tenant.pk):
+            tokens[tenant.pk], _ = issue_token(
+                owner_of(tenant), f"{tenant.name} token", [Permission.INVOICES_READ]
+            )
+    for tenant in (a, b):
+        with tenant_context(tenant.pk):
+            assert list(list_api_tokens(owner_of(tenant))) == [tokens[tenant.pk]]
+    with tenant_context(b.pk), pytest.raises(PermissionDenied):
+        list_api_tokens(owner_of(a))
 
 
 def test_b_cannot_list_the_runs_and_proposals_of_a(tenants: tuple[Tenant, Tenant]) -> None:
