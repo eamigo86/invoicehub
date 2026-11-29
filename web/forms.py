@@ -18,6 +18,7 @@ from billing.services import DraftLine
 from core.models import Currency
 from reconciliation import services as reconciliation_services
 from reconciliation.models import BankAccount
+from web.templatetags.money import money
 
 CONTROL = (
     "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm "
@@ -518,3 +519,44 @@ class PaymentForm(forms.Form):
             )
         self.cents = cents
         return amount
+
+
+class ReassignForm(forms.Form):
+    """The invoices that the bank transactions of a pending proposal should pay instead.
+
+    The choices are the invoices of the active tenant that can still be paid and have a balance
+    due, the same ones the admin offers; the id of an invoice of another tenant, or of one that
+    is not payable, is an invalid choice and never reaches the service.
+
+    Attributes:
+        invoices: One or more open invoices.
+    """
+
+    invoices = forms.ModelMultipleChoiceField(
+        queryset=Invoice._base_manager.none(), widget=forms.CheckboxSelectMultiple
+    )
+
+    def __init__(self, data: Any, invoices: QuerySet[Invoice]) -> None:
+        """Bind the posted data and limit the choices to open invoices.
+
+        Args:
+            data: Posted data, or None for the empty form.
+            invoices: Invoices the member may read.
+        """
+        super().__init__(data)
+        # ponytail: one balance query per invoice, like the admin form. Annotate the balance
+        # when tenants have thousands of open invoices.
+        due = {
+            row.pk: left
+            for row in invoices.filter(
+                kind=Invoice.Kind.INVOICE, status__in=Invoice.PAYABLE_STATUSES
+            )
+            if (left := row.balance_due()) > 0
+        }
+        field: Any = self.fields["invoices"]
+        field.queryset = (
+            invoices.filter(pk__in=due).select_related("customer").order_by("reference")
+        )
+        field.label_from_instance = lambda row: (
+            f"{row.reference} - {row.customer} - {money(due[row.pk], row.currency)} due"
+        )

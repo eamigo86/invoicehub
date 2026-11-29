@@ -1,0 +1,33 @@
+{% extends "web/base.html" %}
+{% block title %}Reassign proposal{% endblock title %}
+{% block content %}
+    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Reassign proposal</h1>
+    <p class="mt-2 text-sm text-slate-600">Keep the bank transactions of this proposal and pay other invoices with them. Accepting the choice records the bank payments.</p>
+    <section aria-labelledby="rows-title" class="mt-6">
+        <h2 id="rows-title" class="text-lg font-semibold text-slate-900">Proposed match</h2>
+        <div class="mt-3">{% include "web/_review_rows.html" %}</div>
+    </section>
+    <form method="post" action="{% url 'web:review_reassign' proposal.pk %}" class="mt-8">
+        {% csrf_token %}
+        <fieldset>
+            <legend class="text-lg font-semibold text-slate-900">Invoices to pay</legend>
+            {% if form.non_field_errors or form.invoices.errors %}
+                <div role="alert" class="mt-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                    {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+                    {% for error in form.invoices.errors %}<p>{{ error }}</p>{% endfor %}
+                </div>
+            {% endif %}
+            <div class="mt-3 space-y-2 text-sm">
+                {% for choice in form.invoices %}
+                    <label class="flex items-center gap-3 rounded-md border border-slate-200 bg-white px-3 py-2 text-slate-800">{{ choice.tag }}<span>{{ choice.choice_label }}</span></label>
+                {% empty %}
+                    <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-slate-500">No open invoices to choose from</p>
+                {% endfor %}
+            </div>
+        </fieldset>
+        <div class="mt-6 flex flex-wrap items-center gap-3">
+            <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Reassign</button>
+            <a href="{% url 'web:review_proposal' proposal.pk %}" class="rounded-md text-sm text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Cancel</a>
+        </div>
+    </form>
+{% endblock content %}
