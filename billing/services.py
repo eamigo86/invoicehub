@@ -230,6 +230,19 @@ def list_tax_rates(principal: Principal | None) -> QuerySet[TaxRate]:
     return TaxRate.objects.all()
 
 
+def get_issuer(principal: Principal | None) -> Tenant:
+    """Return the current tenant, whose issuer details the principal may read.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        The current tenant.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    return Tenant.objects.get(pk=require_current_tenant_id())
+
+
 def update_issuer(principal: Principal | None, tenant: Tenant) -> Tenant:
     """Validate and save the issuer details of the current tenant.
 
@@ -913,6 +926,21 @@ def _local_date(tenant: Tenant, moment: datetime) -> date:
         The local date.
     """
     return moment.astimezone(zoneinfo.ZoneInfo(tenant.timezone)).date()
+
+
+def list_series(principal: Principal | None) -> QuerySet[InvoiceSeries]:
+    """Return the invoice series the principal may read in the current tenant.
+
+    Row-Level Security and the tenant manager scope the rows; this adds the permission check.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        A queryset of the invoice series of the current tenant.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    return InvoiceSeries.objects.all()
 
 
 def save_series(principal: Principal | None, series: InvoiceSeries) -> InvoiceSeries:

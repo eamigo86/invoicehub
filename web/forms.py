@@ -1,6 +1,7 @@
 """Forms of the tenant UI. They parse and validate input; the services decide and persist."""
 
 import re
+import zoneinfo
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -12,12 +13,13 @@ from django.db.models import QuerySet
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
 
-from billing.models import Customer, Invoice, InvoiceLine, Product, TaxRate
+from billing.models import Customer, Invoice, InvoiceLine, InvoiceSeries, Product, TaxRate
 from billing.pdf import format_basis_points
-from billing.services import DraftLine
+from billing.services import ISSUER_FIELDS, DraftLine
 from core.models import Currency
 from reconciliation import services as reconciliation_services
 from reconciliation.models import BankAccount
+from tenancy.models import Tenant
 from web.templatetags.money import money
 
 CONTROL = (
@@ -163,6 +165,133 @@ class BankAccountForm(CatalogForm):
         if BankAccount.objects.exclude(pk=self.instance.pk).filter(name=name).exists():
             raise ValidationError("A bank account with this name already exists.")
         return name
+
+
+class IssuerForm(CatalogForm):
+    """Edit the issuer details that every invoice copies from the company.
+
+    The name of the company is not a field, so a posted name never changes it.
+
+    Attributes:
+        timezone: Timezone that decides the calendar day of the issue date.
+    """
+
+    timezone = forms.ChoiceField(
+        choices=[(name, name) for name in sorted(zoneinfo.available_timezones())]
+    )
+
+    class Meta:
+        """Model options."""
+
+        model = Tenant
+        fields = ISSUER_FIELDS
+
+
+class TaxRateForm(CatalogForm):
+    """Create or edit a tax rate, asking for the rate in percent.
+
+    The rate is parsed with Decimal and stored as basis points, so no float is involved.
+
+    Attributes:
+        rate: Percentage with at most two decimals, for example 8.25.
+    """
+
+    field_aliases = {"rate_bp": "rate"}
+
+    rate = forms.DecimalField(
+        min_value=Decimal(0),
+        max_value=Decimal(100),
+        max_digits=5,
+        decimal_places=2,
+        help_text="In percent, for example 8.25.",
+    )
+
+    class Meta:
+        """Model options."""
+
+        model = TaxRate
+        fields = ["name"]
+
+    field_order = ["name", "rate"]
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Prefill the rate from the basis points of the tax rate being edited.
+
+        Args:
+            *args: Positional arguments of ModelForm.
+            **kwargs: Keyword arguments of ModelForm.
+        """
+        super().__init__(*args, **kwargs)
+        if self.instance.rate_bp is not None:
+            self.initial["rate"] = Decimal(self.instance.rate_bp).scaleb(-2)
+
+    def clean_name(self) -> str:
+        """Refuse a name already used by another tax rate of the tenant.
+
+        The tenant is not a form field, so the model does not check this on its own.
+
+        Returns:
+            The cleaned name.
+
+        Raises:
+            ValidationError: When the name is taken.
+        """
+        name: str = self.cleaned_data["name"]
+        if TaxRate.objects.exclude(pk=self.instance.pk).filter(name=name).exists():
+            raise ValidationError("A tax rate with this name already exists.")
+        return name
+
+    def clean(self) -> dict[str, Any]:
+        """Convert the validated percentage into the basis points of the instance.
+
+        Returns:
+            The cleaned data.
+        """
+        super().clean()
+        data = self.cleaned_data
+        rate = data.get("rate")
+        if rate is not None:
+            self.instance.rate_bp = int(rate.scaleb(2))
+        return data
+
+
+class SeriesForm(CatalogForm):
+    """Create an invoice series, or change the prefix of an existing one.
+
+    The kind of a series that exists is shown but fixed. The year and the counter are no
+    fields, because the service owns them.
+    """
+
+    class Meta:
+        """Model options."""
+
+        model = InvoiceSeries
+        fields = ["kind", "prefix"]
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Fix the kind once the series exists.
+
+        Args:
+            *args: Positional arguments of ModelForm.
+            **kwargs: Keyword arguments of ModelForm.
+        """
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.fields["kind"].disabled = True
+
+    def clean_kind(self) -> str:
+        """Refuse a kind for which the tenant already has a series.
+
+        Returns:
+            The cleaned kind.
+
+        Raises:
+            ValidationError: When the tenant already has a series of that kind.
+        """
+        kind: str = self.cleaned_data["kind"]
+        if InvoiceSeries.objects.exclude(pk=self.instance.pk).filter(kind=kind).exists():
+            raise ValidationError("A series of this kind already exists.")
+        return kind
 
 
 class StatementUploadForm(forms.Form):

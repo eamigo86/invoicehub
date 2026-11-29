@@ -5,7 +5,7 @@ from typing import Any
 from django.http import HttpRequest
 
 from tenancy.models import Tenant
-from tenancy.permissions import request_principal
+from tenancy.permissions import Permission, has_permission, request_principal
 
 
 def active_tenant(request: HttpRequest) -> dict[str, Any]:
@@ -18,10 +18,14 @@ def active_tenant(request: HttpRequest) -> dict[str, Any]:
         request: Current request.
 
     Returns:
-        A dictionary with the tenant, or an empty one outside the web pages or without a tenant.
+        A dictionary with the tenant and whether the member may read the settings, or an empty
+        one outside the web pages or without a tenant.
     """
     match = request.resolver_match
     principal = request_principal(request)
     if match is None or match.namespace != "web" or principal is None:
         return {}
-    return {"active_tenant": Tenant.objects.get(pk=principal.tenant_id)}
+    return {
+        "active_tenant": Tenant.objects.get(pk=principal.tenant_id),
+        "can_view_settings": has_permission(principal, Permission.INVOICES_READ),
+    }

@@ -1,0 +1,41 @@
+{% extends "web/base.html" %}
+{% load money %}
+{% block title %}Tax rates{% endblock title %}
+{% block content %}
+    <h1 class="mb-6 text-2xl font-semibold tracking-tight text-slate-900">Settings</h1>
+    {% include "web/_settings_nav.html" %}
+    {% if can_write %}
+        <div class="mb-4 flex justify-end">
+            <a href="{% url 'web:tax_rate_new' %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">New tax rate</a>
+        </div>
+    {% endif %}
+    {% if error %}<p role="alert" class="mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{{ error }}</p>{% endif %}
+    {% if rows %}
+        <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50 text-left text-slate-500">
+                    <tr><th scope="col" class="px-4 py-3 font-medium">Name</th><th scope="col" class="px-4 py-3 text-right font-medium">Rate</th>{% if can_write %}<th scope="col" class="px-4 py-3"><span class="sr-only">Actions</span></th>{% endif %}</tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    {% for row in rows %}
+                        <tr>
+                            <th scope="row" class="px-4 py-3 text-left font-medium text-slate-900">{{ row.name }}</th>
+                            <td class="px-4 py-3 text-right tabular-nums text-slate-900">{{ row.rate_bp|percent }}</td>
+                            {% if can_write %}
+                                <td class="whitespace-nowrap px-4 py-3 text-right">
+                                    <a href="{% url 'web:tax_rate_edit' row.pk %}" class="rounded-md px-2 py-1 text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">Edit<span class="sr-only"> {{ row.name }}</span></a>
+                                    <form method="post" action="{% url 'web:tax_rate_delete' row.pk %}" class="inline">
+                                        {% csrf_token %}
+                                        <button type="submit" class="rounded-md px-2 py-1 text-red-700 hover:underline focus-visible:outline-2 focus-visible:outline-red-600">Delete<span class="sr-only"> {{ row.name }}</span></button>
+                                    </form>
+                                </td>
+                            {% endif %}
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">No tax rates yet</p>
+    {% endif %}
+{% endblock content %}

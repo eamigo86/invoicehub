@@ -2,7 +2,7 @@
 
 from django.urls import path
 
-from web import actions, bank, editor, review, views
+from web import actions, bank, company, editor, review, views
 
 app_name = "web"
 
@@ -44,4 +44,13 @@ urlpatterns = [
     path("bank/imports/<uuid:pk>/", bank.bank_import, name="bank_import"),
     path("bank/<uuid:pk>/edit/", bank.bank_account_edit, name="bank_account_edit"),
     path("bank/<uuid:pk>/upload/", bank.bank_account_upload, name="bank_account_upload"),
+    path("settings/", company.settings, name="settings"),
+    path("settings/tax-rates/", company.tax_rates, name="tax_rates"),
+    path("settings/tax-rates/new/", company.tax_rate_new, name="tax_rate_new"),
+    path("settings/tax-rates/<int:pk>/edit/", company.tax_rate_edit, name="tax_rate_edit"),
+    path("settings/tax-rates/<int:pk>/delete/", company.tax_rate_delete, name="tax_rate_delete"),
+    path("settings/series/", company.series_list, name="series_list"),
+    path("settings/series/new/", company.series_new, name="series_new"),
+    path("settings/series/<int:pk>/edit/", company.series_edit, name="series_edit"),
+    path("settings/series/<int:pk>/delete/", company.series_delete, name="series_delete"),
 ]
