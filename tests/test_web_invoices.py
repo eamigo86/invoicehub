@@ -207,6 +207,43 @@ def test_the_kind_filter(client: Client) -> None:
     assert invoices.count("<tr") == 3
 
 
+def test_the_filters_start_on_an_all_option(client: Client) -> None:
+    """The status and kind selects open on a blank option, so they filter nothing by default.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    body = text(client.get("/invoices/"))
+    for name, label in (("status", "All statuses"), ("kind", "All kinds")):
+        select = body.split(f'name="{name}"', 1)[1].split("</select>", 1)[0]
+        first = select.split("</option>", 1)[0]
+        assert 'value=""' in first
+        assert "selected" in first
+        assert label in first
+
+
+def test_an_untouched_filter_form_lists_every_status(client: Client) -> None:
+    """What the form sends with nothing chosen lists drafts and issued invoices alike.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    issue(tenant, user.pk, make_customer(tenant, "Issued Co"))
+    draft(tenant, user.pk, make_customer(tenant, "Draft Co"))
+    empty: dict[str, str | int] = {
+        "status": "",
+        "kind": "",
+        "customer": "",
+        "issued_from": "",
+        "issued_to": "",
+    }
+    body = table(client, empty)
+    assert "Draft Co" in body
+    assert "Issued Co" in body
+
+
 def test_the_customer_filter(client: Client) -> None:
     """Only the invoices of the chosen customer are listed.
 

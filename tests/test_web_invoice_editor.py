@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from html.parser import HTMLParser
 from typing import Any
 
 import pytest
@@ -798,3 +799,66 @@ def test_a_draft_issued_before_the_delete_is_kept(
     assert response.status_code == 302
     assert response.headers["Location"] == reverse("web:invoice_detail", args=[invoice.pk])
     assert [row.pk for row in stored(tenant)] == [invoice.pk]
+
+
+class NestedHtmxFinder(HTMLParser):
+    """Collect the htmx elements that inherit a target declared as this by an ancestor."""
+
+    def __init__(self) -> None:
+        """Start with no open elements and nothing found."""
+        super().__init__()
+        self.open: list[tuple[str, bool]] = []
+        self.inheriting: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Track the open elements and record a request element that inherits this.
+
+        Args:
+            tag: Name of the element.
+            attrs: Attributes of the element.
+        """
+        found = dict(attrs)
+        own = "hx-target" in found
+        asks = "hx-get" in found or "hx-post" in found
+        if asks and not own and any(declares for _, declares in self.open):
+            self.inheriting.append(found.get("id") or tag)
+        if tag not in {"input", "br", "img", "meta", "link", "hr"}:
+            self.open.append((tag, found.get("hx-target") == "this"))
+
+    def handle_endtag(self, tag: str) -> None:
+        """Close the innermost open element of the same name.
+
+        Args:
+            tag: Name of the element.
+        """
+        for index in range(len(self.open) - 1, -1, -1):
+            if self.open[index][0] == tag:
+                del self.open[index:]
+                return
+
+
+def test_no_htmx_element_inherits_a_target_of_this(client: Client) -> None:
+    """Inside an element whose target is this, a request element names its own target.
+
+    An inherited target of this resolves to the ancestor, so the response would replace the
+    whole editor instead of the element that asked.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    finder = NestedHtmxFinder()
+    finder.feed(text(client.get(NEW)))
+    assert finder.inheriting == []
+
+
+def test_the_totals_fragment_keeps_its_own_target(client: Client) -> None:
+    """The fragment that replaces the totals section still targets itself.
+
+    Args:
+        client: Django test client fixture.
+    """
+    signed_in(client)
+    body = text(client.post(TOTALS, payload("", line(0)), headers=HTMX))
+    assert 'id="invoice-totals"' in body
+    assert 'hx-target="this"' in body
