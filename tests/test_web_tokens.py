@@ -3,11 +3,13 @@
 import re
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.core.exceptions import ValidationError
 from django.test import Client
 from django.urls import reverse
+from django.utils.dateformat import format as format_date
 
 from tenancy.context import tenant_context
 from tenancy.models import ApiToken, Membership, Tenant
@@ -88,7 +90,10 @@ def test_the_list_shows_the_columns_in_the_tenant_timezone(client: Client) -> No
     assert "ci" in body
     assert "invoices:read" in body and "invoices:write" in body
     assert user.email in body
-    assert "2026-03-02 05:30" in body
+    token.refresh_from_db()
+    local = token.created_at.astimezone(ZoneInfo("Asia/Tokyo"))
+    assert format_date(local, "M j, Y H:i T") in body
+    assert "Mar 2, 2026 05:30 JST" in body
     assert f"/settings/tokens/{token.pk}/revoke/" in body
     assert "Active" in body
 
