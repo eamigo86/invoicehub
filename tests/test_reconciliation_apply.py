@@ -244,6 +244,29 @@ class TestAutoApplication:
         assert proposal.state == MatchProposal.State.PENDING
         assert not Payment.objects.exists() and run.applied_count == 0
 
+    def test_two_payments_that_fit_one_invoice_equally_stay_pending(
+        self,
+        writer: Principal,
+        customer: Customer,
+        account: BankAccount,
+    ) -> None:
+        """A bank movement that arrives twice is ambiguous, so neither copy pays the invoice.
+
+        Args:
+            writer: Principal that may write reconciliation data.
+            customer: Customer to invoice.
+            account: Bank account of the transactions.
+        """
+        invoice = issued_invoice(writer, customer, 1000)
+        make_tx(account, 1000, f"Pay {invoice.reference}", tag="a")
+        make_tx(account, 1000, f"Pay {invoice.reference}", tag="b")
+        run = start(writer)
+        proposal = MatchProposal.objects.get()
+        assert proposal.engine_status == "ambiguous" and proposal.breakdown["reference"] == 1.0
+        assert proposal.state == MatchProposal.State.PENDING
+        assert not Payment.objects.exists() and run.applied_count == 0
+        assert (run.auto_count, run.ambiguous_count) == (0, 1)
+
     def test_a_proposal_that_fails_stays_pending_and_the_others_apply(
         self,
         writer: Principal,
