@@ -2,6 +2,26 @@
 {% load money %}
 {% block title %}{% if invoice.reference %}{{ invoice.reference }}{% else %}Draft invoice{% endif %}{% endblock title %}
 {% block content %}
+    {% partialdef pdf %}
+        <div id="invoice-pdf" aria-live="polite"{% if not pdf_ready and invoice.status != "draft" %} hx-get="{% url 'web:invoice_detail' invoice.pk %}" hx-trigger="every 2s" hx-select="#invoice-pdf" hx-target="this" hx-swap="outerHTML"{% endif %}>
+            {% if pdf_ready %}
+                <a href="{% url 'web:invoice_pdf' invoice.pk %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Download PDF</a>
+            {% elif invoice.status != "draft" %}
+                <p class="text-sm text-slate-500">The PDF is not ready yet.</p>
+            {% endif %}
+        </div>
+    {% endpartialdef %}
+    {% partialdef status %}<dd id="invoice-status" class="font-medium text-slate-900">{{ invoice.get_status_display }}</dd>{% endpartialdef %}
+    {% partialdef sends %}
+        <div id="invoice-sends" aria-live="polite"{% if sends_pending %} hx-get="{% url 'web:invoice_detail' invoice.pk %}" hx-trigger="every 2s" hx-select="#invoice-sends" hx-select-oob="#invoice-status" hx-target="this" hx-swap="outerHTML"{% endif %}>
+            {% for send in sends %}
+                <p class="mt-2 flex flex-wrap justify-between gap-2 text-slate-700"><span>{{ send.recipients|join:", " }}</span><span>{% if send.sent_at %}Sent <time datetime="{{ send.sent_at|date:'c' }}">{{ send.sent_at|date:"M j, Y H:i T" }}</time>{% else %}Queued <time datetime="{{ send.created_at|date:'c' }}">{{ send.created_at|date:"M j, Y H:i T" }}</time>{% endif %}</span></p>
+            {% empty %}
+                <p class="mt-2 text-slate-500">Not sent yet</p>
+            {% endfor %}
+        </div>
+    {% endpartialdef %}
+    {% partialdef live %}{% partial pdf %}{% partial status %}{% partial sends %}{% endpartialdef %}
     <p class="text-sm"><a href="{% url 'web:invoices' %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">&larr; All invoices</a></p>
     <div class="mt-2 flex flex-wrap items-center justify-between gap-3">
         <h1 class="text-2xl font-semibold tracking-tight text-slate-900">{% if invoice.reference %}{{ invoice.reference }}{% else %}Draft{% endif %}{% if invoice.kind == "credit_note" %} <span class="text-base font-normal text-slate-500">Credit note</span>{% endif %}</h1>
@@ -24,14 +44,10 @@
                 <button type="submit" class="rounded-md px-4 py-2 text-sm font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Credit note</button>
             </form>
         {% endif %}
-        {% if pdf_ready %}
-            <a href="{% url 'web:invoice_pdf' invoice.pk %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Download PDF</a>
-        {% elif invoice.status != "draft" %}
-            <p class="text-sm text-slate-500">The PDF is not ready yet.</p>
-        {% endif %}
+        {% partial pdf %}
     </div>
     <dl class="mt-6 grid gap-4 rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm sm:grid-cols-2 lg:grid-cols-4">
-        <div><dt class="text-slate-500">Status</dt><dd class="font-medium text-slate-900">{{ invoice.get_status_display }}</dd></div>
+        <div><dt class="text-slate-500">Status</dt>{% partial status %}</div>
         <div><dt class="text-slate-500">Issued</dt><dd class="font-medium text-slate-900">{% if invoice.issued_at %}<time datetime="{{ invoice.issued_at|date:'c' }}">{{ invoice.issued_at|date:"M j, Y H:i T" }}</time>{% else %}—{% endif %}</dd></div>
         <div><dt class="text-slate-500">Due</dt><dd class="font-medium text-slate-900">{{ invoice.due_date|date:"M j, Y"|default:"—" }}</dd></div>
         {% if invoice.original %}<div><dt class="text-slate-500">Corrects</dt><dd class="font-medium text-slate-900"><a href="{% url 'web:invoice_detail' invoice.original.pk %}" class="text-indigo-700 hover:underline">{{ invoice.original.reference }}</a></dd></div>{% endif %}
@@ -113,11 +129,7 @@
     {% if invoice.status != "draft" %}
         <section aria-labelledby="sends-title" class="mt-6 rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm">
             <h2 id="sends-title" class="font-medium text-slate-500">Emails</h2>
-            {% for send in sends %}
-                <p class="mt-2 flex flex-wrap justify-between gap-2 text-slate-700"><span>{{ send.recipients|join:", " }}</span><span>{% if send.sent_at %}Sent <time datetime="{{ send.sent_at|date:'c' }}">{{ send.sent_at|date:"M j, Y H:i T" }}</time>{% else %}Queued <time datetime="{{ send.created_at|date:'c' }}">{{ send.created_at|date:"M j, Y H:i T" }}</time>{% endif %}</span></p>
-            {% empty %}
-                <p class="mt-2 text-slate-500">Not sent yet</p>
-            {% endfor %}
+            {% partial sends %}
             {% if can_send %}
                 <form method="post" action="{% url 'web:invoice_send' invoice.pk %}" hx-post="{% url 'web:invoice_send' invoice.pk %}" class="mt-4 space-y-3">
                     {% csrf_token %}

@@ -564,3 +564,81 @@ def test_a_pdf_missing_from_storage_is_a_404_not_a_crash(client: Client) -> None
     response = client.get(f"/invoices/{invoice.pk}/pdf/")
     assert response.status_code == 404
     assert "not been rendered yet" in text(response)
+
+
+def pdf_block(body: str) -> str:
+    """Cut the opening tag of the PDF block out of a page or fragment.
+
+    Args:
+        body: Page or fragment as text.
+
+    Returns:
+        The tag that carries the id invoice-pdf.
+    """
+    start = body.index('id="invoice-pdf"')
+    return body[body.rindex("<", 0, start) : body.index(">", start)]
+
+
+def test_an_issued_invoice_without_a_pdf_polls_until_it_is_ready(client: Client) -> None:
+    """The PDF block asks for the page every two seconds and swaps only itself.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    tag = pdf_block(detail(client, invoice))
+    assert f'hx-get="/invoices/{invoice.pk}/"' in tag
+    assert 'hx-trigger="every 2s"' in tag
+    assert 'hx-select="#invoice-pdf"' in tag
+    assert 'hx-target="this"' in tag
+    assert 'hx-swap="outerHTML"' in tag
+    assert 'aria-live="polite"' in tag
+
+
+def test_the_poller_stops_once_the_pdf_exists(client: Client) -> None:
+    """A rendered PDF is a download link and the block no longer polls.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    with tenant_context(tenant.pk):
+        render_invoice_pdf(str(tenant.pk), str(invoice.pk))
+    body = detail(client, invoice)
+    assert "hx-trigger" not in pdf_block(body)
+    assert f'href="/invoices/{invoice.pk}/pdf/"' in body
+
+
+def test_a_draft_has_no_poller(client: Client) -> None:
+    """A draft never gets a PDF, so nothing polls.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = draft(tenant, user.pk, make_customer(tenant))
+    assert "hx-trigger" not in pdf_block(detail(client, invoice))
+
+
+def test_an_htmx_get_of_the_detail_is_a_fragment_that_keeps_the_messages(
+    client: Client,
+) -> None:
+    """A poll renders no layout and leaves the flash messages for the next full page.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, user = signed_in(client)
+    invoice = issue(tenant, user.pk, make_customer(tenant))
+    client.post(f"/invoices/{invoice.pk}/issue/")
+    response = client.get(f"/invoices/{invoice.pk}/", headers=HTMX)
+    fragment = text(response)
+    assert response.status_code == 200
+    assert "<html" not in fragment
+    assert 'id="invoice-pdf"' in fragment
+    assert 'id="invoice-status"' in fragment
+    assert 'id="invoice-sends"' in fragment
+    assert "could not be issued" not in fragment
+    assert "could not be issued" in detail(client, invoice)
