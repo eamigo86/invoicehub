@@ -633,6 +633,7 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
     {
         "billing.services.list_invoices",
         "billing.services.invoice_summary",
+        "billing.services.list_overdue_invoices",
         "billing.services.list_customers",
         "billing.services.list_products",
         "billing.services.list_payments",

@@ -20,7 +20,18 @@ from typing import Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import BigIntegerField, Count, F, OuterRef, QuerySet, Subquery, Sum
+from django.db.models import (
+    BigIntegerField,
+    Count,
+    F,
+    Func,
+    IntegerField,
+    OuterRef,
+    QuerySet,
+    Subquery,
+    Sum,
+    Value,
+)
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -101,6 +112,40 @@ class InvoiceSummary:
     overdue: list[CurrencyTotal]
 
 
+def _owed_invoices() -> QuerySet[Invoice]:
+    """Build the payable invoices of the current tenant that still have a balance due.
+
+    Returns:
+        Invoices of kind invoice in a payable status, annotated with due, the total minus issued
+        credit notes minus payments, and filtered to those with a due above zero.
+    """
+    credited = (
+        Invoice.objects.filter(original=OuterRef("pk"))
+        .exclude(status=Invoice.Status.DRAFT)
+        .order_by()
+        .values("original")
+        .annotate(sum=Sum("total"))
+        .values("sum")
+    )
+    allocated = (
+        PaymentAllocation.objects.filter(invoice=OuterRef("pk"))
+        .order_by()
+        .values("invoice")
+        .annotate(sum=Sum("amount"))
+        .values("sum")
+    )
+    owed: QuerySet[Invoice] = (
+        Invoice.objects.filter(kind=Invoice.Kind.INVOICE, status__in=Invoice.PAYABLE_STATUSES)
+        .annotate(
+            due=F("total")
+            - Coalesce(Subquery(credited, output_field=BigIntegerField()), 0)
+            - Coalesce(Subquery(allocated, output_field=BigIntegerField()), 0)
+        )
+        .filter(due__gt=0)
+    )
+    return owed
+
+
 def invoice_summary(principal: Principal | None) -> InvoiceSummary:
     """Count the open and overdue invoices of the current tenant and add up what is owed.
 
@@ -118,30 +163,7 @@ def invoice_summary(principal: Principal | None) -> InvoiceSummary:
     require_permission(principal, Permission.INVOICES_READ)
     tenant = Tenant.objects.get(pk=require_current_tenant_id())
     today = _local_date(tenant, timezone.now())
-    credited = (
-        Invoice.objects.filter(original=OuterRef("pk"))
-        .exclude(status=Invoice.Status.DRAFT)
-        .order_by()
-        .values("original")
-        .annotate(sum=Sum("total"))
-        .values("sum")
-    )
-    allocated = (
-        PaymentAllocation.objects.filter(invoice=OuterRef("pk"))
-        .order_by()
-        .values("invoice")
-        .annotate(sum=Sum("amount"))
-        .values("sum")
-    )
-    owed = (
-        Invoice.objects.filter(kind=Invoice.Kind.INVOICE, status__in=Invoice.PAYABLE_STATUSES)
-        .annotate(
-            due=F("total")
-            - Coalesce(Subquery(credited, output_field=BigIntegerField()), 0)
-            - Coalesce(Subquery(allocated, output_field=BigIntegerField()), 0)
-        )
-        .filter(due__gt=0)
-    )
+    owed = _owed_invoices()
 
     def totals(rows: QuerySet[Invoice]) -> list[CurrencyTotal]:
         grouped = (
@@ -153,6 +175,40 @@ def invoice_summary(principal: Principal | None) -> InvoiceSummary:
         return [CurrencyTotal(r["currency"], r["count"], r["amount"]) for r in grouped]
 
     return InvoiceSummary(totals(owed), totals(owed.filter(due_date__lt=today)))
+
+
+def list_overdue_invoices(principal: Principal | None, min_days: int = 1) -> QuerySet[Invoice]:
+    """List the owed invoices of the current tenant that are past their due date.
+
+    Days are counted in the timezone of the tenant. Each row is annotated with due, the balance
+    in cents, and days_overdue, the whole days since the due date.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+        min_days: Least number of days past the due date; values below one count as one.
+
+    Returns:
+        The overdue invoices, oldest due date first and then by reference.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    tenant = Tenant.objects.get(pk=require_current_tenant_id())
+    today = _local_date(tenant, timezone.now())
+    limit = today - timedelta(days=max(min_days, 1))
+    return (
+        _owed_invoices()
+        .filter(due_date__lte=limit)
+        .annotate(
+            # Postgres subtracts two dates into a whole number of days.
+            days_overdue=Func(
+                Value(today),
+                F("due_date"),
+                template="(%(expressions)s)",
+                arg_joiner=" - ",
+                output_field=IntegerField(),
+            )
+        )
+        .order_by("due_date", "reference")
+    )
 
 
 def list_customers(principal: Principal | None) -> QuerySet[Customer]:
@@ -393,9 +449,10 @@ def record_event(
     """Append an event to the audit log of the current tenant.
 
     Services call this inside their own transaction, so the event commits or rolls back with
-    the change it describes. The log has no update or delete service. The actor is a token when
-    the principal carries a token id, a user when it carries a user id, and the system when
-    there is no principal.
+    the change it describes. The log has no update or delete service. The actor is the assistant
+    when the principal acts through it, keeping the user or token it acts for. Otherwise it is
+    a token when the principal carries a token id, a user when it carries a user id, and the
+    system when there is no principal.
 
     Args:
         principal: Acting principal, or None for work done by the system.
@@ -412,11 +469,14 @@ def record_event(
         PermissionDenied: When the principal belongs to a tenant other than the current one.
     """
     user_id = token_id = None
+    via_ai = False
     if principal is not None:
         if principal.tenant_id != require_current_tenant_id():
             raise PermissionDenied("principal belongs to another tenant")
-        user_id, token_id = principal.user_id, principal.token_id
-    if token_id is not None:
+        user_id, token_id, via_ai = principal.user_id, principal.token_id, principal.via_ai
+    if via_ai:
+        kind = AuditEvent.ActorKind.AI
+    elif token_id is not None:
         kind = AuditEvent.ActorKind.TOKEN
     elif user_id is not None:
         kind = AuditEvent.ActorKind.USER

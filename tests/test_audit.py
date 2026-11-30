@@ -1,6 +1,7 @@
 """The append-only audit log and its single write path, record_event."""
 
 import uuid
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -151,3 +152,43 @@ def test_recording_needs_an_active_tenant() -> None:
     """With no tenant active the event cannot be recorded."""
     with pytest.raises(TenantNotSet):
         record_event(None, "a", "invoice", uuid.uuid4())
+
+
+def test_an_assistant_principal_is_recorded_as_ai_with_its_user(tenant: Tenant) -> None:
+    """An assistant action keeps the requesting user but is attributed to the ai actor.
+
+    Args:
+        tenant: Tenant the event belongs to.
+    """
+    user = User.objects.create_user("ann", "ann@example.com", "pw")
+    principal = Principal(
+        tenant.pk, frozenset({Permission.INVOICES_READ}), user_id=user.pk, via_ai=True
+    )
+    with tenant_context(tenant.pk):
+        event = record_event(principal, "invoice.drafted", "invoice", uuid.uuid4())
+    assert (event.actor_kind, event.actor_user_id, event.actor_token_id) == (
+        AuditEvent.ActorKind.AI,
+        user.pk,
+        None,
+    )
+
+
+def test_an_assistant_principal_of_a_token_is_recorded_as_ai_with_its_token(
+    tenant: Tenant,
+) -> None:
+    """An assistant action on behalf of a token keeps the token id.
+
+    Args:
+        tenant: Tenant the event belongs to.
+    """
+    token = ApiToken.objects.create(
+        tenant=tenant, name="ci", token_hash="h" * 64, scopes=["invoices:write"]
+    )
+    principal = replace(Principal.from_token(token), via_ai=True)
+    with tenant_context(tenant.pk):
+        event = record_event(principal, "invoice.drafted", "invoice", uuid.uuid4())
+    assert (event.actor_kind, event.actor_token_id, event.actor_user_id) == (
+        AuditEvent.ActorKind.AI,
+        token.pk,
+        None,
+    )
