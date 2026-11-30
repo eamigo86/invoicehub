@@ -125,6 +125,24 @@ def test_create_import_stores_the_file_under_the_tenant(tenant: Tenant, media_ro
     assert (media_root / path).read_bytes() == csv(RENT)
 
 
+def test_a_failed_save_deletes_the_stored_file(
+    tenant: Tenant, media_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A validation or save failure after the write leaves no file and no row.
+
+    Args:
+        tenant: Active tenant.
+        media_root: Temporary media directory.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(BankStatementImport, "full_clean", MagicMock(side_effect=RuntimeError("x")))
+    with pytest.raises(RuntimeError, match="x"):
+        create_import(writer(tenant), make_account(), csv(RENT))
+    directory = media_root / "tenants" / str(tenant.pk) / "bank_imports"
+    assert not directory.exists() or not list(directory.iterdir())
+    assert not BankStatementImport.objects.exists()
+
+
 def test_the_same_content_returns_the_same_import(
     tenant: Tenant, media_root: Path, enqueued_import: MagicMock
 ) -> None:

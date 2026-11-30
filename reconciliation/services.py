@@ -150,8 +150,9 @@ def create_import(
     file is stored under the tenant with a snapshot of the account mapping. Either way the
     import is validated and saved, and once the transaction commits the task import_statement is
     enqueued to parse it. An account the tenant cannot see raises BankAccount.DoesNotExist and
-    nothing is written. Content over MAX_STATEMENT_BYTES is refused before anything is read
-    from the database.
+    nothing is written. A new file is deleted again when validating or saving the import fails,
+    so a failed call leaves no orphan file. Content over MAX_STATEMENT_BYTES is refused before
+    anything is read from the database.
 
     Args:
         principal: Acting principal, who needs reconciliation:write or PermissionDenied is
@@ -189,13 +190,18 @@ def create_import(
     row.error = ""
     row.completed_at = None
     row.rows_read = row.duplicates = row.imported = 0
-    # ponytail: the stored file is orphaned if the transaction rolls back after it is written
-    # (billing has the same ceiling for PDFs). Upgrade path: delete it on rollback, or store it
-    # after commit.
-    if existing is None:
-        row.file.save(f"{row.pk}.csv", ContentFile(content), save=False)
-    row.full_clean()
-    row.save()
+    # ponytail: a rollback of the caller's transaction after this returns (ATOMIC_REQUESTS, admin)
+    # still leaves the file. Upgrade path: a sweep of unreferenced files, run by the Cloud
+    # Scheduler endpoint of RFC 0007.
+    try:
+        if existing is None:
+            row.file.save(f"{row.pk}.csv", ContentFile(content), save=False)
+        row.full_clean()
+        row.save()
+    except BaseException:
+        if existing is None and row.file.name:
+            row.file.storage.delete(row.file.name)
+        raise
     # Imported here because the task module imports models that this one also uses.
     from reconciliation.tasks import import_statement
 

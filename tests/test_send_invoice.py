@@ -9,6 +9,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.mail import EmailMessage
 from django.test import TestCase
 
 from billing.models import AuditEvent, Customer, Invoice, InvoiceEmail
@@ -307,6 +308,29 @@ def test_the_task_renders_a_missing_pdf(tenant: Tenant) -> None:
     send_invoice_email(str(tenant.pk), str(request.pk))
     assert Invoice.objects.get(pk=invoice.pk).pdf
     assert AuditEvent.objects.filter(action="invoice.pdf_rendered").count() == 1
+
+
+def test_a_failed_delivery_keeps_the_committed_pdf(
+    tenant: Tenant, media_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the mail cannot be sent, the PDF stays stored and referenced and nothing is marked sent.
+
+    Args:
+        tenant: Active tenant.
+        media_root: Temporary media directory.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    invoice = issued_for(tenant)
+    request = send_invoice(principal_of(tenant), invoice, "k")
+    monkeypatch.setattr(EmailMessage, "send", MagicMock(side_effect=OSError("smtp down")))
+    with pytest.raises(OSError, match="smtp down"):
+        send_invoice_email(str(tenant.pk), str(request.pk))
+    assert InvoiceEmail.objects.get().sent_at is None
+    stored = Invoice.objects.get(pk=invoice.pk)
+    assert stored.pdf
+    assert (media_root / stored.pdf.name).is_file()
+    directory = media_root / "tenants" / str(tenant.pk) / "invoices"
+    assert [p.name for p in directory.iterdir()] == [Path(stored.pdf.name).name]
 
 
 class TestEnqueue(TestCase):

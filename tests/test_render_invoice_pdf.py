@@ -90,6 +90,26 @@ def test_a_second_run_does_not_regenerate_the_document(tenant: Tenant, media_roo
     assert [p.name for p in file.parent.iterdir()] == [file.name]
 
 
+def test_a_failure_after_the_write_deletes_the_file(
+    tenant: Tenant, media_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step after the write that fails leaves no file behind and the error propagates.
+
+    Args:
+        tenant: Active tenant.
+        media_root: Temporary media directory.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    principal = Principal(tenant.pk, frozenset({Permission.INVOICES_WRITE}))
+    invoice = issue_invoice(principal, draft_for(tenant))
+    monkeypatch.setattr("billing.tasks.record_event", MagicMock(side_effect=RuntimeError("audit")))
+    with pytest.raises(RuntimeError, match="audit"):
+        render_invoice_pdf(str(tenant.pk), str(invoice.pk))
+    directory = media_root / "tenants" / str(tenant.pk) / "invoices"
+    assert not directory.exists() or not list(directory.iterdir())
+    assert not Invoice.objects.get(pk=invoice.pk).pdf
+
+
 def test_a_draft_is_skipped(tenant: Tenant, media_root: Path) -> None:
     """A draft gets no file and no event.
 
