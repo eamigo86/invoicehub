@@ -720,6 +720,8 @@ AI_TOOL_ISOLATION_CASES: frozenset[str] = frozenset(
         "search_invoices",
         "get_invoice",
         "list_overdue",
+        "get_customer",
+        "explain_match",
     }
 )
 """Names of the assistant tools that have isolation cases; add every new tool here.

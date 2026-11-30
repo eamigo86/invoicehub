@@ -12,7 +12,9 @@ from tenancy.context import tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.test_payments import issued_invoice, make_tenant
-from tests.test_reconciliation_apply import due_invoice
+from tests.test_reconciliation_apply import due_invoice, propose
+from tests.test_reconciliation_engine import make_tx
+from tests.test_reconciliation_import import make_account
 
 pytestmark = [pytest.mark.isolation, pytest.mark.django_db]
 
@@ -92,12 +94,45 @@ def test_b_cannot_read_an_invoice_of_a(tenants: tuple[Tenant, Tenant]) -> None:
         call_tool(owner_of(b), "get_invoice", {"invoice_id": str(invoice.pk)})
 
 
+def test_b_cannot_read_a_customer_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, get_customer of A's id is not found, while under A it is read.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        customer = Customer.objects.create(name="Acme")
+        found = call_tool(owner_of(a), "get_customer", {"customer_id": customer.pk})
+        assert found["name"] == "Acme"
+    with tenant_context(b.pk), pytest.raises(ToolError, match="Customer not found."):
+        call_tool(owner_of(b), "get_customer", {"customer_id": customer.pk})
+
+
+def test_b_cannot_explain_a_match_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, explain_match of A's proposal is not found, while under A it is explained.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        invoice = issued_invoice(owner_of(a), Customer.objects.create(name="Acme"))
+        proposal = propose("1:1", [make_tx(make_account(), 1000)], [invoice])
+        found = call_tool(owner_of(a), "explain_match", {"proposal_id": str(proposal.pk)})
+        assert found["id"] == str(proposal.pk)
+    with tenant_context(b.pk), pytest.raises(ToolError, match="Match not found."):
+        call_tool(owner_of(b), "explain_match", {"proposal_id": str(proposal.pk)})
+
+
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
         ("search_invoices", {}),
         ("get_invoice", {"invoice_id": "00000000-0000-0000-0000-000000000000"}),
         ("list_overdue", {}),
+        ("get_customer", {"customer_id": 1}),
+        ("explain_match", {"proposal_id": "00000000-0000-0000-0000-000000000000"}),
     ],
 )
 def test_a_principal_of_a_is_refused_while_b_is_current(
