@@ -53,11 +53,12 @@ def send_invoice_email(tenant_id: str, email_id: str) -> None:
     """Deliver an invoice email request once, as the system.
 
     The request row is locked and one with sent_at set is left alone, so a second delivery of
-    the message never mails again. The PDF is rendered on the spot when it is missing. One
-    email with the PDF attached goes from DEFAULT_FROM_EMAIL to the recipients, sent_at is set,
-    an issued invoice becomes sent while any other status is kept, and invoice.sent is recorded
-    in the audit log. A request the tenant cannot see raises InvoiceEmail.DoesNotExist and
-    nothing is sent.
+    the message never mails again. The PDF is rendered on the spot when it is missing, in its
+    own transaction before the delivery one, so a failed delivery keeps the committed PDF and
+    leaves no orphan file. One email with the PDF attached goes from DEFAULT_FROM_EMAIL to the
+    recipients, sent_at is set, an issued invoice becomes sent while any other status is kept,
+    and invoice.sent is recorded in the audit log. A request the tenant cannot see raises
+    InvoiceEmail.DoesNotExist and nothing is sent.
 
     Args:
         tenant_id: Tenant that owns the request.
@@ -66,10 +67,13 @@ def send_invoice_email(tenant_id: str, email_id: str) -> None:
     # ponytail: delivery is at least once. If the mail goes out and the commit then fails, a retry
     # sends again; exactly once would need the mail provider's idempotency key.
     with tenant_context(tenant_id):
+        invoice_id = InvoiceEmail.objects.get(pk=email_id).invoice_id
+    # The PDF belongs to the invoice, so it is committed before delivery and a failed send keeps it.
+    render_invoice_pdf(tenant_id, str(invoice_id))
+    with tenant_context(tenant_id):
         request = InvoiceEmail.objects.select_for_update().get(pk=email_id)
         if request.sent_at is not None:
             return
-        render_invoice_pdf(tenant_id, str(request.invoice_id))
         invoice = Invoice.objects.get(pk=request.invoice_id)
         issuer = (invoice.issuer or {}).get("legal_name", "")
         total = format_money(invoice.total, invoice.currency)
