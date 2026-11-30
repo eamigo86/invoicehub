@@ -21,22 +21,31 @@ def render_invoice_pdf(tenant_id: str, invoice_id: str) -> None:
     already has a PDF is left alone, so a second delivery never regenerates the legal
     document. Only the pdf field and updated_at are written, and invoice.pdf_rendered is
     recorded in the audit log. An invoice the tenant cannot see raises Invoice.DoesNotExist and
-    nothing is written.
+    nothing is written. When any step after the file was written fails, or the transaction does
+    not commit, the file written by this run is deleted from storage and the error is raised
+    again, so no orphan file is left behind.
 
     Args:
         tenant_id: Tenant that owns the invoice.
         invoice_id: Invoice to render.
     """
-    with tenant_context(tenant_id):
-        invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
-        if invoice.status == Invoice.Status.DRAFT or invoice.pdf:
-            return
-        content = HTML(string=render_invoice_html(invoice)).write_pdf()
-        invoice.pdf.save(f"{invoice.pk}.pdf", ContentFile(content), save=False)
-        invoice.save(update_fields=["pdf", "updated_at"])
-        record_event(
-            None, "invoice.pdf_rendered", "invoice", invoice.pk, after={"pdf": invoice.pdf.name}
-        )
+    written: str | None = None
+    try:
+        with tenant_context(tenant_id):
+            invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
+            if invoice.status == Invoice.Status.DRAFT or invoice.pdf:
+                return
+            content = HTML(string=render_invoice_html(invoice)).write_pdf()
+            invoice.pdf.save(f"{invoice.pk}.pdf", ContentFile(content), save=False)
+            written = invoice.pdf.name
+            invoice.save(update_fields=["pdf", "updated_at"])
+            record_event(
+                None, "invoice.pdf_rendered", "invoice", invoice.pk, after={"pdf": invoice.pdf.name}
+            )
+    except BaseException:
+        if written is not None:
+            invoice.pdf.storage.delete(written)
+        raise
 
 
 @app.task(name="billing.tasks.send_invoice_email", shared=False)  # type: ignore[untyped-decorator]
