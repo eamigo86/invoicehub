@@ -4,16 +4,18 @@ import json
 import uuid
 from collections.abc import Callable
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied
 
+from accounts.models import User
 from assistant.tools import TOOLS, ToolError, call_tool
-from billing.models import Customer, Invoice, TaxRate
+from billing.models import AuditEvent, Customer, Invoice, Product, TaxRate
 from billing.services import DraftLine, issue_invoice, save_draft
 from reconciliation.models import BankAccount
-from tenancy.models import Tenant
-from tenancy.permissions import Permission, Principal
+from tenancy.models import Membership, Tenant
+from tenancy.permissions import ROLE_PERMISSIONS, Permission, Principal
 from tests.test_overdue_invoices import ten_days_later  # noqa: F401
 from tests.test_payments import issued_invoice, pay
 from tests.test_reconciliation_apply import EXACT, due_invoice, propose
@@ -384,3 +386,297 @@ def test_a_viewer_can_read_a_customer_and_explain_a_match(
     assert call_tool(viewer, "get_customer", {"customer_id": customer.pk})["name"] == "Bolt"
     explained = call_tool(viewer, "explain_match", {"proposal_id": str(proposal.pk)})
     assert explained["id"] == str(proposal.pk)
+
+
+def draft_with_lines(writer: Principal, customer: Customer) -> tuple[Invoice, TaxRate, Product]:
+    """Save a draft of two lines, one taxed and one from a product.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+
+    Returns:
+        The draft, the tax rate of its first line and the product of its second.
+    """
+    vat = TaxRate.objects.create(name="VAT", rate_bp=2000)
+    product = Product.objects.create(name="Widget", unit_price=500)
+    draft = save_draft(
+        writer,
+        Invoice(customer=customer),
+        [
+            DraftLine("Consulting", Decimal("2"), 1000, tax_rates=(vat,)),
+            DraftLine("Widget", Decimal("1"), 500, product=product),
+        ],
+    )
+    return draft, vat, product
+
+
+def test_create_draft_invoice_saves_the_lines_and_the_totals(
+    writer: Principal, customer: Customer
+) -> None:
+    """The draft has the lines, the computed cents and the default currency of the tenant.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    vat = TaxRate.objects.create(name="VAT", rate_bp=2000)
+    product = Product.objects.create(name="Widget", unit_price=500)
+    result = call_tool(
+        writer,
+        "create_draft_invoice",
+        {
+            "customer_id": customer.pk,
+            "due_date": "2030-01-31",
+            "notes": "Thanks",
+            "lines": [
+                {
+                    "description": "Consulting",
+                    "quantity": "2",
+                    "unit_price_cents": 1000,
+                    "tax_rate_ids": [vat.pk],
+                },
+                {
+                    "description": "Widget",
+                    "quantity": "1.5",
+                    "unit_price_cents": 500,
+                    "discount_bp": 1000,
+                    "product_id": product.pk,
+                },
+            ],
+        },
+    )
+    json.dumps(result)
+    assert result["status"] == "draft"
+    assert result["currency"] == "USD"
+    assert result["customer"] == {"id": customer.pk, "name": "Bolt"}
+    assert (result["due_date"], result["notes"]) == ("2030-01-31", "Thanks")
+    assert (result["subtotal_cents"], result["tax_total_cents"], result["total_cents"]) == (
+        2675,
+        400,
+        3075,
+    )
+    first, second = result["lines"]
+    assert (first["position"], first["net_cents"], first["total_cents"]) == (1, 2000, 2400)
+    assert first["taxes"] == [{"name": "VAT", "rate_bp": 2000, "amount_cents": 400}]
+    assert (second["position"], second["product_id"], second["quantity"]) == (2, product.pk, "1.5")
+    assert (second["net_cents"], second["taxes"]) == (675, [])
+    assert Invoice.objects.get().pk == uuid.UUID(result["id"])
+
+
+def test_create_draft_invoice_keeps_the_given_currency(
+    writer: Principal, customer: Customer
+) -> None:
+    """A currency in the arguments wins over the default of the tenant.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    result = call_tool(
+        writer, "create_draft_invoice", {"customer_id": customer.pk, "currency": "CAD"}
+    )
+    assert (result["currency"], result["lines"]) == ("CAD", [])
+
+
+def test_the_write_tools_are_audited_as_the_assistant_for_the_user(
+    writer: Principal, customer: Customer
+) -> None:
+    """Both tools write an event with actor ai and the user who made the request.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    created = call_tool(writer, "create_draft_invoice", {"customer_id": customer.pk})
+    call_tool(
+        writer,
+        "add_invoice_line",
+        {
+            "invoice_id": created["id"],
+            "description": "Extra",
+            "quantity": "1",
+            "unit_price_cents": 100,
+        },
+    )
+    events = list(AuditEvent.objects.order_by("created_at", "pk"))
+    assert [event.action for event in events] == ["invoice.created", "invoice.updated"]
+    assert {(e.actor_kind, e.actor_user_id) for e in events} == {
+        (AuditEvent.ActorKind.AI, writer.user_id)
+    }
+
+
+def test_add_invoice_line_appends_after_the_stored_lines(
+    writer: Principal, customer: Customer
+) -> None:
+    """The stored lines keep their values and taxes, the new one comes last, totals update.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    draft, vat, product = draft_with_lines(writer, customer)
+    result = call_tool(
+        writer,
+        "add_invoice_line",
+        {
+            "invoice_id": str(draft.pk),
+            "description": "Support",
+            "quantity": "1",
+            "unit_price_cents": 1000,
+            "tax_rate_ids": [vat.pk],
+        },
+    )
+    json.dumps(result)
+    assert result["id"] == str(draft.pk)
+    assert [line["description"] for line in result["lines"]] == ["Consulting", "Widget", "Support"]
+    assert [line["position"] for line in result["lines"]] == [1, 2, 3]
+    assert result["lines"][1]["product_id"] == product.pk
+    assert result["lines"][0]["taxes"] == [{"name": "VAT", "rate_bp": 2000, "amount_cents": 400}]
+    assert (result["subtotal_cents"], result["tax_total_cents"], result["total_cents"]) == (
+        3500,
+        600,
+        4100,
+    )
+
+
+def test_add_invoice_line_refuses_an_issued_invoice(writer: Principal, customer: Customer) -> None:
+    """Only a draft can change, and nothing is written when it is not one.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    invoice = issued_invoice(writer, customer)
+    events = AuditEvent.objects.count()
+    with pytest.raises(ToolError, match="draft"):
+        call_tool(
+            writer,
+            "add_invoice_line",
+            {
+                "invoice_id": str(invoice.pk),
+                "description": "Late",
+                "quantity": "1",
+                "unit_price_cents": 1,
+            },
+        )
+    assert invoice.lines.count() == 1
+    assert AuditEvent.objects.count() == events
+
+
+def test_a_line_that_overflows_the_totals_is_a_tool_error(
+    writer: Principal, customer: Customer
+) -> None:
+    """The service reports an amount out of range as ValidationError, which becomes ToolError.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    with pytest.raises(ToolError):
+        call_tool(
+            writer,
+            "create_draft_invoice",
+            {
+                "customer_id": customer.pk,
+                "lines": [
+                    {
+                        "description": "Huge",
+                        "quantity": "999999999.999",
+                        "unit_price_cents": 2**63 - 1,
+                    }
+                ],
+            },
+        )
+    assert not Invoice.objects.exists()
+    assert not AuditEvent.objects.exists()
+
+
+def test_unknown_ids_are_tool_errors_and_nothing_is_written(
+    writer: Principal, customer: Customer
+) -> None:
+    """A customer, product or tax rate that is not found refuses the whole call.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    draft, vat, _ = draft_with_lines(writer, customer)
+    events = AuditEvent.objects.count()
+    line = {"description": "x", "quantity": "1", "unit_price_cents": 1}
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"customer_id": 999999}, "Customer not found."),
+        (
+            {"customer_id": customer.pk, "lines": [{**line, "product_id": 999999}]},
+            "Product not found.",
+        ),
+        (
+            {"customer_id": customer.pk, "lines": [{**line, "tax_rate_ids": [vat.pk, 999999]}]},
+            "Tax rate not found.",
+        ),
+    ]
+    for arguments, message in cases:
+        with pytest.raises(ToolError, match=message):
+            call_tool(writer, "create_draft_invoice", arguments)
+    assert Invoice.objects.get().pk == draft.pk
+    for extra, message in (
+        ({"product_id": 999999}, "Product not found."),
+        ({"tax_rate_ids": [999999]}, "Tax rate not found."),
+    ):
+        with pytest.raises(ToolError, match=message):
+            call_tool(writer, "add_invoice_line", {"invoice_id": str(draft.pk), **line, **extra})
+    with pytest.raises(ToolError, match="Invoice not found."):
+        call_tool(writer, "add_invoice_line", {"invoice_id": str(uuid.uuid4()), **line})
+    assert draft.lines.count() == 2
+    assert AuditEvent.objects.count() == events
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"description": "", "quantity": "1", "unit_price_cents": 1},
+        {"description": "x", "quantity": "-1", "unit_price_cents": 1},
+        {"description": "x", "quantity": "1.0001", "unit_price_cents": 1},
+        {"description": "x", "quantity": "1", "unit_price_cents": -1},
+        {"description": "x", "quantity": "1", "unit_price_cents": 2**63},
+        {"description": "x", "quantity": "1", "unit_price_cents": 1, "discount_bp": 10001},
+        {"description": "x", "quantity": "1", "unit_price_cents": 1, "tax_rate_ids": [0]},
+    ],
+)
+def test_a_line_out_of_bounds_is_refused_before_anything_runs(
+    writer: Principal, customer: Customer, line: dict[str, object]
+) -> None:
+    """The argument model bounds every line field.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+        line: Line with one field out of bounds.
+    """
+    with pytest.raises(ToolError, match="lines.0"):
+        call_tool(writer, "create_draft_invoice", {"customer_id": customer.pk, "lines": [line]})
+    assert not Invoice.objects.exists()
+
+
+def test_a_viewer_cannot_create_or_change_a_draft(
+    tenant: Tenant, user: User, writer: Principal, customer: Customer
+) -> None:
+    """A principal without invoices:write is refused and nothing is written.
+
+    Args:
+        tenant: Active tenant.
+        user: User the principals stand for.
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    draft, _, _ = draft_with_lines(writer, customer)
+    events = AuditEvent.objects.count()
+    viewer = Principal(tenant.pk, ROLE_PERMISSIONS[Membership.Role.VIEWER], user_id=user.pk)
+    line = {"description": "x", "quantity": "1", "unit_price_cents": 1}
+    with pytest.raises(PermissionDenied):
+        call_tool(viewer, "create_draft_invoice", {"customer_id": customer.pk, "lines": [line]})
+    with pytest.raises(PermissionDenied):
+        call_tool(viewer, "add_invoice_line", {"invoice_id": str(draft.pk), **line})
+    assert Invoice.objects.get().pk == draft.pk
+    assert draft.lines.count() == 2
+    assert AuditEvent.objects.count() == events
