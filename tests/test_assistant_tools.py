@@ -11,11 +11,13 @@ from django.core.exceptions import PermissionDenied
 from assistant.tools import TOOLS, ToolError, call_tool
 from billing.models import Customer, Invoice, TaxRate
 from billing.services import DraftLine, issue_invoice, save_draft
+from reconciliation.models import BankAccount
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.test_overdue_invoices import ten_days_later  # noqa: F401
 from tests.test_payments import issued_invoice, pay
-from tests.test_reconciliation_apply import due_invoice
+from tests.test_reconciliation_apply import EXACT, due_invoice, propose
+from tests.test_reconciliation_engine import make_tx
 
 pytestmark = pytest.mark.django_db
 
@@ -265,3 +267,120 @@ def test_no_tool_accepts_the_request_context(name: str) -> None:
     assert FORBIDDEN_PROPERTIES.isdisjoint(schema.get("properties", {}))
     assert tool.name == name
     assert tool.description
+
+
+def test_get_customer_returns_the_contact_and_the_address(writer: Principal) -> None:
+    """The detail has the name, tax id, emails and the postal address.
+
+    Args:
+        writer: Principal allowed to write.
+    """
+    customer = Customer.objects.create(
+        name="Acme",
+        tax_id="12-3456789",
+        emails=["ap@acme.test", "boss@acme.test"],
+        address_line1="1 Main St",
+        address_line2="Suite 2",
+        city="Austin",
+        state="TX",
+        postal_code="78701",
+    )
+    result = call_tool(writer, "get_customer", {"customer_id": customer.pk})
+    json.dumps(result)
+    assert result == {
+        "id": customer.pk,
+        "name": "Acme",
+        "tax_id": "12-3456789",
+        "emails": ["ap@acme.test", "boss@acme.test"],
+        "address": {
+            "line1": "1 Main St",
+            "line2": "Suite 2",
+            "city": "Austin",
+            "state": "TX",
+            "postal_code": "78701",
+            "country": "US",
+        },
+    }
+
+
+def test_get_customer_of_an_unknown_id_is_not_found(writer: Principal) -> None:
+    """A miss is a tool error the assistant can act on.
+
+    Args:
+        writer: Principal allowed to write.
+    """
+    with pytest.raises(ToolError, match="Customer not found."):
+        call_tool(writer, "get_customer", {"customer_id": 999999})
+    with pytest.raises(ToolError, match="customer_id"):
+        call_tool(writer, "get_customer", {"customer_id": 0})
+
+
+def test_explain_match_returns_the_score_breakdown_and_the_linked_rows(
+    writer: Principal, customer: Customer, account: BankAccount
+) -> None:
+    """The result is structured data: engine numbers, bank rows in cents and invoice summaries.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+        account: Bank account of the transactions.
+    """
+    late = due_invoice(writer, customer, 600, 9)
+    early = due_invoice(writer, customer, 400, 3)
+    second = make_tx(account, 400, "INV late", "Bolt", tag="b")
+    first = make_tx(account, 600, "INV early", "Bolt Inc", tag="a")
+    proposal = propose("N:1", [second, first], [late, early], {**EXACT, "name": 0.5}, "suggested")
+    result = call_tool(writer, "explain_match", {"proposal_id": str(proposal.pk)})
+    json.dumps(result)
+    assert result["id"] == str(proposal.pk)
+    assert result["kind"] == "N:1"
+    assert result["engine_status"] == "suggested"
+    assert result["state"] == "pending"
+    assert result["score"] == 0.9
+    assert result["breakdown"] == {"reference": 1.0, "amount": 1.0, "name": 0.5, "date": 1.0}
+    assert result["residual_cents"] == 0
+    # Both rows share a value date, so the id breaks the tie.
+    ordered = sorted([first, second], key=lambda tx: tx.pk)
+    assert result["transactions"] == [
+        {
+            "id": str(tx.pk),
+            "value_date": tx.value_date.isoformat(),
+            "amount_cents": tx.amount,
+            "currency": "USD",
+            "description": tx.description,
+            "payer": tx.payer,
+        }
+        for tx in ordered
+    ]
+    assert [row["id"] for row in result["invoices"]] == [str(early.pk), str(late.pk)]
+    assert result["invoices"][0]["total_cents"] == 400
+    assert result["invoices"][0]["customer"] == {"id": customer.pk, "name": "Bolt"}
+
+
+def test_explain_match_of_an_unknown_id_is_not_found(writer: Principal) -> None:
+    """A miss is a tool error the assistant can act on.
+
+    Args:
+        writer: Principal allowed to write.
+    """
+    with pytest.raises(ToolError, match="Match not found."):
+        call_tool(writer, "explain_match", {"proposal_id": str(uuid.uuid4())})
+
+
+def test_a_viewer_can_read_a_customer_and_explain_a_match(
+    tenant: Tenant, writer: Principal, customer: Customer, account: BankAccount
+) -> None:
+    """Both tools need only invoices:read.
+
+    Args:
+        tenant: Active tenant.
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+        account: Bank account of the transaction.
+    """
+    invoice = due_invoice(writer, customer, 500, 3)
+    proposal = propose("1:1", [make_tx(account, 500)], [invoice])
+    viewer = Principal(tenant.pk, frozenset({Permission.INVOICES_READ}))
+    assert call_tool(viewer, "get_customer", {"customer_id": customer.pk})["name"] == "Bolt"
+    explained = call_tool(viewer, "explain_match", {"proposal_id": str(proposal.pk)})
+    assert explained["id"] == str(proposal.pk)
