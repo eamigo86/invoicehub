@@ -138,7 +138,7 @@ class AuditEvent(TenantModel):
         USER = "user"
         TOKEN = "token"
         SYSTEM = "system"
-        AI = "ai"
+        AI = "ai", "AI"
 
     actor_kind = models.CharField(max_length=10, choices=ActorKind)
     actor_user = models.ForeignKey(
