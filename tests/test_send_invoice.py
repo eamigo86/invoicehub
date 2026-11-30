@@ -119,16 +119,34 @@ def test_explicit_recipients_replace_the_customer_emails(tenant: Tenant) -> None
     assert request.recipients == ["x@y.example"]
 
 
-def test_the_same_key_returns_the_first_request_and_does_nothing_more(tenant: Tenant) -> None:
-    """A replay creates no row and adds no audit event.
+@pytest.mark.parametrize("replay", [None, EMAILS])
+def test_the_same_key_returns_the_first_request_and_does_nothing_more(
+    tenant: Tenant, replay: list[str] | None
+) -> None:
+    """A replay with the same recipients, omitted or explicit, creates no row and no audit event.
+
+    Args:
+        tenant: Active tenant.
+        replay: Recipients passed on the replay; omitted ones resolve to the snapshot emails.
+    """
+    invoice = issued_for(tenant)
+    first = send_invoice(principal_of(tenant), invoice, "same")
+    second = send_invoice(principal_of(tenant), invoice, "same", replay)
+    assert second.pk == first.pk
+    assert InvoiceEmail.objects.count() == 1
+    assert AuditEvent.objects.filter(action="invoice.send_requested").count() == 1
+
+
+def test_a_key_reused_with_other_recipients_is_refused(tenant: Tenant) -> None:
+    """The same key with different recipients is not a replay: it is refused and stores nothing.
 
     Args:
         tenant: Active tenant.
     """
     invoice = issued_for(tenant)
-    first = send_invoice(principal_of(tenant), invoice, "same")
-    second = send_invoice(principal_of(tenant), invoice, "same", ["other@y.example"])
-    assert second.pk == first.pk
+    send_invoice(principal_of(tenant), invoice, "same")
+    with pytest.raises(ValidationError, match="other recipients"):
+        send_invoice(principal_of(tenant), invoice, "same", ["other@y.example"])
     assert InvoiceEmail.objects.count() == 1
     assert AuditEvent.objects.filter(action="invoice.send_requested").count() == 1
 

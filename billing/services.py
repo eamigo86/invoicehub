@@ -1156,10 +1156,10 @@ def send_invoice(
     """Request that an invoice is emailed with its PDF, once per idempotency key.
 
     The invoice row is locked, so requests for the same invoice are serialized. A key already
-    used returns its request without storing, enqueueing or auditing anything again, even if
-    the invoice has changed status since. A new request is validated and stored, the event
-    invoice.send_requested is recorded with the recipients, and once the transaction commits
-    the task send_invoice_email is enqueued to deliver it.
+    used with the same recipients returns its request without storing, enqueueing or auditing
+    anything again, even if the invoice has changed status since. A new request is validated and
+    stored, the event invoice.send_requested is recorded with the recipients, and once the
+    transaction commits the task send_invoice_email is enqueued to deliver it.
 
     Args:
         principal: Acting principal, who needs invoices:write or PermissionDenied is raised.
@@ -1173,24 +1173,26 @@ def send_invoice(
     Raises:
         Invoice.DoesNotExist: When the invoice is not stored for the current tenant.
         InvalidTransition: When the invoice is a draft or voided.
-        ValidationError: When the key belongs to another invoice, there is no recipient or an
-            address is invalid.
+        ValidationError: When the key belongs to another invoice or was used with other
+            recipients, there is no recipient or an address is invalid.
     """
     require_permission(principal, Permission.INVOICES_WRITE)
     stored = Invoice.objects.select_for_update().filter(pk=invoice.pk).first()
     if stored is None:
         raise Invoice.DoesNotExist("invoice is not stored for the current tenant")
+    if recipients is None:
+        recipients = (stored.customer_details or {}).get("emails", [])
     existing: InvoiceEmail | None = InvoiceEmail.objects.filter(
         idempotency_key=idempotency_key
     ).first()
     if existing is not None:
         if existing.invoice_id != stored.pk:
             raise ValidationError("This idempotency key was used for another invoice.")
+        if existing.recipients != recipients:
+            raise ValidationError("This idempotency key was used with other recipients.")
         return existing
     if stored.status in (Invoice.Status.DRAFT, Invoice.Status.VOIDED):
         raise InvalidTransition(f"invoice is {stored.status}, only an issued invoice is sent")
-    if recipients is None:
-        recipients = (stored.customer_details or {}).get("emails", [])
     if not recipients:
         raise ValidationError("An invoice needs at least one recipient to be sent.")
     request = InvoiceEmail(invoice=stored, idempotency_key=idempotency_key, recipients=recipients)

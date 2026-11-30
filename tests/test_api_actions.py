@@ -207,10 +207,10 @@ def test_send_invoice_reusing_a_key_for_another_invoice_is_a_validation_error(
     enqueued_email.assert_called_once()
 
 
-def test_send_invoice_reusing_a_key_with_other_recipients_changes_nothing(
+def test_send_invoice_reusing_a_key_with_other_recipients_is_refused(
     enqueued_email: MagicMock,
 ) -> None:
-    """The service is idempotent on the key alone, so new recipients are ignored.
+    """A key replayed with other recipients is a validation error and changes nothing.
 
     Args:
         enqueued_email: Mock standing in for the email task delay.
@@ -221,7 +221,7 @@ def test_send_invoice_reusing_a_key_with_other_recipients_changes_nothing(
     data = run(
         SEND, token, input={"id": invoice_id, "idempotencyKey": "k", "recipients": ["b@x.test"]}
     )["sendInvoice"]
-    assert data["errors"] == []
+    assert [(e["code"], e["field"]) for e in data["errors"]] == [("VALIDATION_ERROR", None)]
     enqueued_email.assert_called_once()
     with tenant_context(tenant.pk):
         assert InvoiceEmail.objects.get().recipients == ["a@x.test"]

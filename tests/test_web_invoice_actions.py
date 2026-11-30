@@ -329,7 +329,7 @@ def test_recipients_made_only_of_separators_send_nothing(
 
 
 def test_a_double_submit_sends_once(client: Client, enqueued_email: MagicMock) -> None:
-    """The same key twice stores one request, and a different recipient list is ignored.
+    """The same key and recipients twice store one request; other recipients under it are refused.
 
     Args:
         client: Django test client fixture.
@@ -338,10 +338,14 @@ def test_a_double_submit_sends_once(client: Client, enqueued_email: MagicMock) -
     tenant, user = signed_in(client)
     row = issue(tenant, user.pk, make_customer(tenant))
     post_send(client, row, key="same", recipients="first@x.test")
-    post_send(client, row, key="same", recipients="second@x.test")
+    post_send(client, row, key="same", recipients="first@x.test")
     [email] = sends(tenant)
     assert email.recipients == ["first@x.test"]
     enqueued_email.assert_called_once()
+    post_send(client, row, key="same", recipients="second@x.test")
+    assert len(sends(tenant)) == 1
+    enqueued_email.assert_called_once()
+    assert "This idempotency key was used with other recipients." in page(client, row)
     post_send(client, row, key="other", recipients="second@x.test")
     assert len(sends(tenant)) == 2
 
