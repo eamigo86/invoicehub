@@ -539,11 +539,11 @@ TOOLS: dict[str, Tool] = {
 }
 
 
-def _argument_message(exc: ArgumentError) -> str:
-    """Write the problems of invalid arguments as one readable message.
+def describe_validation_error(exc: ArgumentError) -> str:
+    """Write the problems of a failed validation as one readable message.
 
     Args:
-        exc: Validation error raised for the arguments.
+        exc: Validation error raised by Pydantic.
 
     Returns:
         One entry per bad field, joined by semicolons.
@@ -574,7 +574,7 @@ def call_tool(principal: Principal, name: str, arguments: dict[str, Any]) -> dic
     try:
         parsed = tool.arguments.model_validate(arguments)
     except ArgumentError as exc:
-        raise ToolError(_argument_message(exc)) from exc
+        raise ToolError(describe_validation_error(exc)) from exc
     try:
         with transaction.atomic():
             return tool.run(dataclasses.replace(principal, via_ai=True), parsed)

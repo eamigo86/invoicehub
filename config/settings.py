@@ -35,6 +35,17 @@ CELERY_BROKER_URL: str = env("CELERY_BROKER_URL", default="redis://localhost:639
 # proposal waits in the review queue until a deployment opts in.
 RECONCILIATION_AUTO_APPLY: bool = env.bool("RECONCILIATION_AUTO_APPLY", default=False)
 
+# AI assistant (RFC 0006). The key comes only from the environment; without it LLM calls fail
+# with a clear error and the rest of the app works.
+OPENROUTER_BASE_URL: str = env("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
+OPENROUTER_API_KEY: str = env("OPENROUTER_API_KEY", default="")
+LLM_CHEAP_MODEL: str = env("LLM_CHEAP_MODEL", default="anthropic/claude-haiku-5.5")
+LLM_CAPABLE_MODEL: str = env("LLM_CAPABLE_MODEL", default="anthropic/claude-sonnet-5.5")
+# Models asked for JSON-schema output; any other model receives the schema in a system message.
+LLM_STRUCTURED_OUTPUT_MODELS: list[str] = env.list(
+    "LLM_STRUCTURED_OUTPUT_MODELS", default=[LLM_CHEAP_MODEL, LLM_CAPABLE_MODEL]
+)
+
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",

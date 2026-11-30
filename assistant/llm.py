@@ -1,0 +1,208 @@
+"""The adapter between the assistant and the language models.
+
+Models are reached through OpenRouter's OpenAI-compatible chat completions API.
+"""
+
+import contextlib
+import json
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Any, Protocol, TypeVar
+
+from django.conf import settings
+from django.core.serializers.json import DjangoJSONEncoder
+from pydantic import BaseModel
+from pydantic import ValidationError as SchemaError
+
+from assistant.tools import Tool, describe_validation_error
+from tenancy.permissions import Principal
+
+TIMEOUT_SECONDS = 60
+
+T = TypeVar("T", bound=BaseModel)
+Message = dict[str, Any]
+Transport = Callable[[str, dict[str, str], dict[str, Any]], dict[str, Any]]
+
+
+class LLMError(Exception):
+    """A model call that failed or gave no usable answer."""
+
+
+class LLMClient(Protocol):
+    """Provider-agnostic interface the rest of the app depends on."""
+
+    def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
+        """Return a response parsed and validated into the schema.
+
+        Implementations request JSON-schema output when the model supports it, otherwise
+        validate with Pydantic and retry once with the error message.
+
+        Args:
+            messages: Chat messages in OpenAI format.
+            schema: Pydantic model describing the expected output.
+            model: OpenRouter model id.
+
+        Returns:
+            A validated instance of the schema.
+        """
+        ...
+
+    def run_tools(
+        self, messages: list[Message], tools: list[Tool], *, model: str, max_steps: int = 6
+    ) -> str:
+        """Run a tool-calling loop until the model answers or max_steps is hit.
+
+        Args:
+            messages: Conversation so far.
+            tools: Tools the current user is allowed to call.
+            model: OpenRouter model id.
+            max_steps: Upper bound on tool calls per turn.
+
+        Returns:
+            The final text answer of the model.
+        """
+        ...
+
+
+def post_json(url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+    """Post a JSON payload and parse the JSON answer without ever producing a float.
+
+    Args:
+        url: Address to post to.
+        headers: Request headers; the JSON content type is added.
+        payload: Body to send as JSON.
+
+    Returns:
+        The parsed JSON object of the answer.
+
+    Raises:
+        LLMError: When the request fails, the server answers with an error status, or the
+            answer is not a JSON object.
+    """
+    request = urllib.request.Request(  # noqa: S310 - the base URL is configuration, not input
+        url,
+        data=json.dumps(payload, cls=DjangoJSONEncoder).encode(),
+        headers={**headers, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
+            body = json.load(response, parse_float=Decimal)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            detail = f": {json.load(exc)['error']['message']}"
+        raise LLMError(f"OpenRouter answered with status {exc.code}{detail}") from exc
+    except (OSError, ValueError) as exc:
+        raise LLMError(f"OpenRouter could not be reached or gave invalid JSON: {exc}") from exc
+    if not isinstance(body, dict):
+        raise LLMError("OpenRouter did not answer with a JSON object.")
+    return body
+
+
+def delimit(tag: str, value: Any) -> str:
+    """Wrap a value as JSON inside a tag that the data itself can never close.
+
+    Args:
+        tag: Name of the tag.
+        value: JSON-serialisable data.
+
+    Returns:
+        The JSON text with angle brackets escaped, between the opening and closing tag.
+    """
+    text = json.dumps(value, cls=DjangoJSONEncoder, ensure_ascii=False)
+    text = text.replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"<{tag}>{text}</{tag}>"
+
+
+class OpenRouterClient:
+    """LLMClient that talks to OpenRouter on behalf of one principal."""
+
+    def __init__(self, principal: Principal, transport: Transport = post_json) -> None:
+        """Keep the principal and the function that sends requests.
+
+        Args:
+            principal: Who the model acts for; tools run with these permissions.
+            transport: Function that posts a payload and returns the parsed answer.
+        """
+        self._principal = principal
+        self._transport = transport
+
+    def _chat(self, payload: dict[str, Any]) -> Message:
+        """Send one chat completion request.
+
+        Args:
+            payload: Body of the request.
+
+        Returns:
+            The message of the first choice.
+
+        Raises:
+            LLMError: When no key is configured or the answer has no message.
+        """
+        if not settings.OPENROUTER_API_KEY:
+            raise LLMError("OPENROUTER_API_KEY is not set.")
+        response = self._transport(
+            f"{settings.OPENROUTER_BASE_URL}/chat/completions",
+            {"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"},
+            payload,
+        )
+        try:
+            message: Message = response["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError("OpenRouter gave no answer.") from exc
+        return message
+
+    def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
+        """Return a response parsed and validated into the schema.
+
+        Args:
+            messages: Chat messages in OpenAI format.
+            schema: Pydantic model describing the expected output.
+            model: OpenRouter model id.
+
+        Returns:
+            A validated instance of the schema.
+
+        Raises:
+            LLMError: When the call fails or two answers in a row do not match the schema.
+        """
+        json_schema = schema.model_json_schema()
+        payload: dict[str, Any] = {"model": model, "messages": list(messages)}
+        if model in settings.LLM_STRUCTURED_OUTPUT_MODELS:
+            # Not strict: Pydantic schemas with defaults are refused by strict providers, and
+            # Pydantic validates the answer anyway.
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": schema.__name__, "strict": False, "schema": json_schema},
+            }
+            payload["provider"] = {"require_parameters": True}
+        else:
+            payload["messages"] = [
+                {
+                    "role": "system",
+                    "content": "Answer with one JSON object, and nothing else, that matches "
+                    "this JSON schema: " + json.dumps(json_schema),
+                },
+                *messages,
+            ]
+        problems = ""
+        for _ in range(2):
+            answer = self._chat(payload)
+            content = answer.get("content")
+            try:
+                return schema.model_validate_json(content or "")
+            except SchemaError as exc:
+                problems = describe_validation_error(exc)
+                payload["messages"] = [
+                    *payload["messages"],
+                    {"role": "assistant", "content": content},
+                    {
+                        "role": "user",
+                        "content": f"That answer is not valid: {problems}. "
+                        "Answer again with JSON that matches the schema.",
+                    },
+                ]
+        raise LLMError(f"The model did not answer with a valid {schema.__name__}: {problems}")

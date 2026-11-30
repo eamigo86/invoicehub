@@ -12,7 +12,9 @@ DUMP = (
     "print(json.dumps({'db': settings.DATABASES['default'], 'debug': settings.DEBUG, "
     "'role': settings.DATABASE_APP_ROLE, 'tz': settings.TIME_ZONE, 'tzon': settings.USE_TZ, "
     "'user_model': settings.AUTH_USER_MODEL, 'mailers': settings.MAILERS, "
-    "'graphiql': settings.GRAPHIQL_TOKEN, 'static': settings.STATICFILES_DIRS}, default=str))"
+    "'graphiql': settings.GRAPHIQL_TOKEN, 'static': settings.STATICFILES_DIRS, "
+    "'llm': [settings.OPENROUTER_BASE_URL, settings.OPENROUTER_API_KEY, settings.LLM_CHEAP_MODEL, "
+    "settings.LLM_CAPABLE_MODEL, settings.LLM_STRUCTURED_OUTPUT_MODELS]}, default=str))"
 )
 
 
@@ -80,6 +82,41 @@ def test_graphiql_token_comes_from_the_environment() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["graphiql"] == "ih_demo"
+
+
+def test_llm_settings_default_to_no_key_and_the_two_models() -> None:
+    """Without a key LLM calls fail clearly; both default models get JSON-schema output."""
+    result = run_settings({"SECRET_KEY": "k", "DATABASE_URL": "postgres://u:p@h:1/d"})
+    assert result.returncode == 0, result.stderr
+    base_url, key, cheap, capable, structured = json.loads(result.stdout)["llm"]
+    assert base_url == "https://openrouter.ai/api/v1"
+    assert key == ""
+    assert (cheap, capable) == ("anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5")
+    assert structured == [cheap, capable]
+
+
+def test_llm_settings_come_from_the_environment() -> None:
+    """The endpoint, key, models and the structured-output list are read from the environment."""
+    result = run_settings(
+        {
+            "SECRET_KEY": "k",
+            "DATABASE_URL": "postgres://u:p@h:1/d",
+            "OPENROUTER_BASE_URL": "http://gateway.test/v1",
+            "OPENROUTER_API_KEY": "test-key-not-real",
+            "LLM_CHEAP_MODEL": "vendor/small",
+            "LLM_CAPABLE_MODEL": "vendor/large",
+            "LLM_STRUCTURED_OUTPUT_MODELS": "vendor/a,vendor/b",
+        }
+    )
+    assert result.returncode == 0, result.stderr
+    llm = json.loads(result.stdout)["llm"]
+    assert llm == [
+        "http://gateway.test/v1",
+        "test-key-not-real",
+        "vendor/small",
+        "vendor/large",
+        ["vendor/a", "vendor/b"],
+    ]
 
 
 def test_missing_secret_key_fails() -> None:
