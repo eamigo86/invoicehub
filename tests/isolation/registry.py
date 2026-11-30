@@ -21,6 +21,7 @@ from django.db import models
 from django.urls import URLPattern, URLResolver
 from graphql import GraphQLSchema
 
+from assistant.models import LLMCall
 from billing.models import (
     AuditEvent,
     Customer,
@@ -105,6 +106,18 @@ def make_audit_event() -> TenantModel:
         entity_id=uuid.uuid4(),
     )
     return event
+
+
+def make_llm_call() -> TenantModel:
+    """Create one model call record for the active tenant.
+
+    Returns:
+        The saved record.
+    """
+    call: TenantModel = LLMCall.objects.create(
+        model=f"model-{uuid.uuid4().hex[:8]}", latency_ms=100, outcome=LLMCall.Outcome.OK
+    )
+    return call
 
 
 def make_invoice() -> TenantModel:
@@ -316,6 +329,7 @@ FACTORIES: dict[type[TenantModel], Callable[[], TenantModel]] = {
     Product: make_product,
     ProductTaxRate: make_product_tax_rate,
     AuditEvent: make_audit_event,
+    LLMCall: make_llm_call,
     Invoice: make_invoice,
     InvoiceEmail: make_invoice_email,
     InvoiceLine: make_invoice_line,
@@ -407,6 +421,8 @@ def clone_values(model: type[TenantModel]) -> dict[str, Any]:
         return {"transaction_id": make_bank_transaction().pk}
     if model is MatchProposalInvoice:
         return {"invoice_id": make_invoice().pk}
+    if model is LLMCall:
+        return {"model": f"clone-{uuid.uuid4().hex}"}
     if model is Invoice:
         return {"notes": f"clone-{uuid.uuid4().hex}"}
     return {ADMIN_MARKER_FIELDS.get(model, "name"): f"clone-{uuid.uuid4().hex}"}
