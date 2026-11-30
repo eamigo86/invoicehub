@@ -285,6 +285,25 @@ def test_an_invalid_line_stores_nothing(
     assert AuditEvent.objects.count() == 0
 
 
+def test_a_tax_rate_given_twice_on_a_line_is_refused(writer: Principal, customer: Customer) -> None:
+    """The same rate twice on one line is refused rather than charged twice, and nothing is stored.
+
+    Args:
+        writer: Principal allowed to write invoices.
+        customer: Customer to invoice.
+    """
+    austin = TaxRate.objects.create(name="Austin", rate_bp=825)
+    lines = [
+        DraftLine("Fine", Decimal("1"), 100, tax_rates=(austin,)),
+        DraftLine("Twice", Decimal("1"), 100, tax_rates=(austin, austin)),
+    ]
+    with pytest.raises(ValidationError, match="Line 2 has the same tax rate more than once."):
+        draft_totals(writer, lines)
+    with pytest.raises(ValidationError, match="Line 2 has the same tax rate more than once."):
+        save_draft(writer, Invoice(customer=customer), lines)
+    assert (Invoice.objects.count(), InvoiceLineTax.objects.count()) == (0, 0)
+
+
 def test_an_invoice_without_a_customer_is_refused(writer: Principal) -> None:
     """The invoice is validated, so a missing customer raises ValidationError.
 
