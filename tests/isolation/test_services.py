@@ -2,12 +2,13 @@
 
 import uuid
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.utils import timezone
 
 from billing.models import (
     AuditEvent,
@@ -38,6 +39,7 @@ from billing.services import (
     list_customers,
     list_invoice_emails,
     list_invoices,
+    list_overdue_invoices,
     list_payments,
     list_products,
     list_series,
@@ -80,7 +82,7 @@ from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tenancy.tokens import issue_token, list_api_tokens
 from tests.test_payments import issued_invoice
-from tests.test_reconciliation_apply import propose
+from tests.test_reconciliation_apply import due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
 from tests.test_reconciliation_import import make_account
 
@@ -1231,6 +1233,44 @@ def test_a_principal_of_a_cannot_summarize_while_b_is_current(
             invoice_summary(owner_of(a))
         with pytest.raises(PermissionDenied):
             reconciliation_summary(owner_of(a))
+
+
+def test_the_overdue_invoices_of_a_and_b_only_list_their_own_rows(
+    tenants: tuple[Tenant, Tenant],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each tenant lists its own overdue invoices and never the other's.
+
+    Args:
+        tenants: Tenants A and B.
+        monkeypatch: Pytest monkeypatch fixture, used to move the clock ten days ahead.
+    """
+    a, b = tenants
+    complete_issuer(a, b)
+    made = {}
+    for tenant, cents in ((a, 1000), (b, 70000)):
+        with tenant_context(tenant.pk):
+            customer = Customer.objects.create(name=f"{tenant.name} client")
+            made[tenant.pk] = due_invoice(owner_of(tenant), customer, cents, 1)
+    later = timezone.now() + timedelta(days=10)
+    monkeypatch.setattr("billing.services.timezone.now", lambda: later)
+    for tenant, cents in ((a, 1000), (b, 70000)):
+        with tenant_context(tenant.pk):
+            rows = list_overdue_invoices(owner_of(tenant))
+            assert list(rows.values_list("pk", "due")) == [(made[tenant.pk].pk, cents)]  # type: ignore[misc]
+
+
+def test_a_principal_of_a_cannot_list_overdue_invoices_while_b_is_current(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """A principal of A is refused under B, even holding every permission.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(b.pk), pytest.raises(PermissionDenied):
+        list_overdue_invoices(owner_of(a))
 
 
 def test_a_principal_of_a_cannot_preview_totals_while_b_is_current(
