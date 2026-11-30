@@ -47,6 +47,7 @@ class Principal:
         user_id: Primary key of the acting user, None unless the actor is a member.
         token_id: Primary key of the acting API token, None unless the actor is a token.
         allow_introspection: Whether the acting token is a development token.
+        via_ai: Whether the principal acts through the assistant on behalf of its user or token.
     """
 
     tenant_id: uuid.UUID
@@ -54,6 +55,7 @@ class Principal:
     user_id: int | None = None
     token_id: int | None = None
     allow_introspection: bool = False
+    via_ai: bool = False
 
     @classmethod
     def from_membership(cls, membership: Membership) -> "Principal":

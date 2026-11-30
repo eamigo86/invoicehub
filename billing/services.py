@@ -393,9 +393,10 @@ def record_event(
     """Append an event to the audit log of the current tenant.
 
     Services call this inside their own transaction, so the event commits or rolls back with
-    the change it describes. The log has no update or delete service. The actor is a token when
-    the principal carries a token id, a user when it carries a user id, and the system when
-    there is no principal.
+    the change it describes. The log has no update or delete service. The actor is the assistant
+    when the principal acts through it, keeping the user or token it acts for. Otherwise it is
+    a token when the principal carries a token id, a user when it carries a user id, and the
+    system when there is no principal.
 
     Args:
         principal: Acting principal, or None for work done by the system.
@@ -412,11 +413,14 @@ def record_event(
         PermissionDenied: When the principal belongs to a tenant other than the current one.
     """
     user_id = token_id = None
+    via_ai = False
     if principal is not None:
         if principal.tenant_id != require_current_tenant_id():
             raise PermissionDenied("principal belongs to another tenant")
-        user_id, token_id = principal.user_id, principal.token_id
-    if token_id is not None:
+        user_id, token_id, via_ai = principal.user_id, principal.token_id, principal.via_ai
+    if via_ai:
+        kind = AuditEvent.ActorKind.AI
+    elif token_id is not None:
         kind = AuditEvent.ActorKind.TOKEN
     elif user_id is not None:
         kind = AuditEvent.ActorKind.USER
