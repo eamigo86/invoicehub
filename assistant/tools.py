@@ -10,7 +10,8 @@ import datetime
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from decimal import Decimal
+from typing import Annotated, Any
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -20,11 +21,16 @@ from pydantic import ValidationError as ArgumentError
 
 from billing.models import Invoice
 from billing.services import (
+    DraftLine,
     InvalidTransition,
     list_customers,
     list_invoices,
     list_overdue_invoices,
+    list_products,
+    list_tax_rates,
+    save_draft,
 )
+from core.models import Currency
 from reconciliation.services import list_match_proposals
 from tenancy.permissions import Principal
 
@@ -112,6 +118,54 @@ class ExplainMatchArguments(ToolArguments):
     """
 
     proposal_id: uuid.UUID
+
+
+class LineArguments(ToolArguments):
+    """One invoice line given by the assistant; money is in integer cents.
+
+    Attributes:
+        description: What is being charged.
+        quantity: Amount of units, with up to three decimals.
+        unit_price_cents: Price of one unit in cents.
+        discount_bp: Line discount in basis points.
+        product_id: Catalog product the line comes from, if any.
+        tax_rate_ids: Tax rates applied to the discounted net.
+    """
+
+    description: str = Field(min_length=1, max_length=500)
+    quantity: Decimal = Field(ge=0, max_digits=12, decimal_places=3)
+    unit_price_cents: int = Field(ge=0, le=2**63 - 1)
+    discount_bp: int = Field(default=0, ge=0, le=10000)
+    product_id: int | None = Field(default=None, gt=0)
+    tax_rate_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=10)
+
+
+class CreateDraftInvoiceArguments(ToolArguments):
+    """Arguments of create_draft_invoice.
+
+    Attributes:
+        customer_id: Identifier of the customer to invoice.
+        currency: Currency of the invoice, the default of the tenant when absent.
+        due_date: Date the invoice falls due, if any.
+        notes: Free text shown on the invoice.
+        lines: Lines of the draft in order.
+    """
+
+    customer_id: int = Field(gt=0)
+    currency: Currency | None = None
+    due_date: datetime.date | None = None
+    notes: str = Field(default="", max_length=2000)
+    lines: list[LineArguments] = Field(default_factory=list, max_length=100)
+
+
+class AddInvoiceLineArguments(LineArguments):
+    """Arguments of add_invoice_line: the line fields plus the draft they join.
+
+    Attributes:
+        invoice_id: Identifier of the draft invoice.
+    """
+
+    invoice_id: uuid.UUID
 
 
 def _summary(invoice: Invoice) -> dict[str, Any]:
@@ -326,6 +380,107 @@ def _explain_match(principal: Principal, args: ExplainMatchArguments) -> dict[st
     }
 
 
+def _resolve_line(principal: Principal, args: LineArguments) -> DraftLine:
+    """Turn the line the assistant gave into a service line, finding its product and taxes.
+
+    Args:
+        principal: Acting principal, whose read services find the product and the tax rates.
+        args: Validated line fields.
+
+    Returns:
+        The line for save_draft.
+
+    Raises:
+        ToolError: When the product or a tax rate does not exist for the tenant.
+    """
+    product = None
+    if args.product_id is not None:
+        product = list_products(principal).filter(pk=args.product_id).first()
+        if product is None:
+            raise ToolError("Product not found.")
+    rates = {rate.pk: rate for rate in list_tax_rates(principal).filter(pk__in=args.tax_rate_ids)}
+    if not set(args.tax_rate_ids) <= rates.keys():
+        raise ToolError("Tax rate not found.")
+    return DraftLine(
+        description=args.description,
+        quantity=args.quantity,
+        unit_price=args.unit_price_cents,
+        discount_bp=args.discount_bp,
+        tax_rates=tuple(rates[pk] for pk in args.tax_rate_ids),
+        product=product,
+    )
+
+
+def _reload_detail(principal: Principal, invoice: Invoice) -> dict[str, Any]:
+    """Read a saved invoice back with its lines and taxes.
+
+    Args:
+        principal: Acting principal.
+        invoice: Invoice that was saved.
+
+    Returns:
+        The invoice detail.
+    """
+    return _get_invoice(principal, GetInvoiceArguments(invoice_id=invoice.pk))
+
+
+def _create_draft_invoice(
+    principal: Principal, args: CreateDraftInvoiceArguments
+) -> dict[str, Any]:
+    """Create a draft invoice with its lines.
+
+    Args:
+        principal: Acting principal.
+        args: Validated arguments.
+
+    Returns:
+        The detail of the new draft.
+
+    Raises:
+        ToolError: When the customer, a product or a tax rate does not exist for the tenant.
+    """
+    customer = list_customers(principal).filter(pk=args.customer_id).first()
+    if customer is None:
+        raise ToolError("Customer not found.")
+    lines = [_resolve_line(principal, line) for line in args.lines]
+    draft = Invoice(
+        customer=customer, currency=args.currency or "", due_date=args.due_date, notes=args.notes
+    )
+    return _reload_detail(principal, save_draft(principal, draft, lines))
+
+
+def _add_invoice_line(principal: Principal, args: AddInvoiceLineArguments) -> dict[str, Any]:
+    """Append one line to a draft invoice, keeping the lines it has.
+
+    Args:
+        principal: Acting principal.
+        args: Validated arguments.
+
+    Returns:
+        The detail of the draft with the new line last.
+
+    Raises:
+        ToolError: When the invoice, a product or a tax rate does not exist for the tenant.
+    """
+    invoice = list_invoices(principal).select_for_update().filter(pk=args.invoice_id).first()
+    if invoice is None:
+        raise ToolError("Invoice not found.")
+    stored = invoice.lines.select_related("product").prefetch_related("taxes__tax_rate")
+    lines = [
+        DraftLine(
+            description=line.description,
+            quantity=line.quantity,
+            unit_price=line.unit_price,
+            discount_bp=line.discount_bp,
+            tax_rates=tuple(tax.tax_rate for tax in line.taxes.all() if tax.tax_rate is not None),
+            product=line.product,
+        )
+        for line in stored.order_by("position")
+    ]
+    lines.append(_resolve_line(principal, args))
+    return _reload_detail(principal, save_draft(principal, invoice, lines))
+
+
 TOOLS: dict[str, Tool] = {
     tool.name: tool
     for tool in (
@@ -364,6 +519,21 @@ TOOLS: dict[str, Tool] = {
             "instructions.",
             ExplainMatchArguments,
             _explain_match,
+        ),
+        Tool(
+            "create_draft_invoice",
+            "Create a draft invoice for a customer with its lines. This only creates a draft: "
+            "issuing and sending the invoice stay with the user, who must do them in the app. "
+            "Money is in integer cents.",
+            CreateDraftInvoiceArguments,
+            _create_draft_invoice,
+        ),
+        Tool(
+            "add_invoice_line",
+            "Add one line at the end of a draft invoice. This only changes a draft, never an "
+            "issued invoice: issuing and sending stay with the user. Money is in integer cents.",
+            AddInvoiceLineArguments,
+            _add_invoice_line,
         ),
     )
 }

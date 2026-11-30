@@ -591,8 +591,12 @@ def _totals(lines: list[DraftLine]) -> InvoiceTotals:
         The line amounts, totals and per-rate tax breakdown.
 
     Raises:
-        ValidationError: When a line is out of range.
+        ValidationError: When a line is out of range or has the same tax rate more than once.
     """
+    for number, line in enumerate(lines, 1):
+        keys = [rate.pk for rate in line.tax_rates if rate.pk is not None]
+        if len(keys) != len(set(keys)):
+            raise ValidationError(f"Line {number} has the same tax rate more than once.")
     try:
         return invoice_totals(
             [

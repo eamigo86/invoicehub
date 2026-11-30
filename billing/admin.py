@@ -324,9 +324,14 @@ class AuditEventAdmin(TenantModelAdmin):
             obj: Event being listed.
 
         Returns:
-            The username or token name, or the actor kind.
+            The username or token name, marked AI for an assistant action, or the actor kind.
         """
-        return str(obj.actor_user or obj.actor_token or obj.get_actor_kind_display())
+        name = obj.actor_user or obj.actor_token
+        if name is None:
+            return obj.get_actor_kind_display()
+        if obj.actor_kind == AuditEvent.ActorKind.AI:
+            return f"{name} (AI)"
+        return str(name)
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         """Refuse adding events, which only record_event creates.

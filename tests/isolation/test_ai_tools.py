@@ -1,13 +1,15 @@
 """Assistant tools never act across tenants, whatever the principal holds."""
 
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 
 from assistant.tools import ToolError, call_tool
-from billing.models import Customer
+from billing.models import AuditEvent, Customer, Invoice, Product, TaxRate
+from billing.services import DraftLine, save_draft
 from tenancy.context import tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
@@ -125,6 +127,79 @@ def test_b_cannot_explain_a_match_of_a(tenants: tuple[Tenant, Tenant]) -> None:
         call_tool(owner_of(b), "explain_match", {"proposal_id": str(proposal.pk)})
 
 
+LINE = {"description": "x", "quantity": "1", "unit_price_cents": 1}
+
+
+def test_b_cannot_create_a_draft_for_a_customer_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, create_draft_invoice for A's customer is not found and writes nothing.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        customer = Customer.objects.create(name="Acme")
+    with tenant_context(b.pk), pytest.raises(ToolError, match="Customer not found."):
+        call_tool(owner_of(b), "create_draft_invoice", {"customer_id": customer.pk})
+    for tenant in tenants:
+        with tenant_context(tenant.pk):
+            assert not Invoice.objects.exists()
+            assert not AuditEvent.objects.exists()
+
+
+def test_b_cannot_add_a_line_to_a_draft_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, add_invoice_line on A's draft is not found and leaves the draft as it was.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        customer = Customer.objects.create(name="Acme")
+        draft = save_draft(
+            owner_of(a), Invoice(customer=customer), [DraftLine("Widget", Decimal(1), 100)]
+        )
+        events = AuditEvent.objects.count()
+    with tenant_context(b.pk), pytest.raises(ToolError, match="Invoice not found."):
+        call_tool(owner_of(b), "add_invoice_line", {"invoice_id": str(draft.pk), **LINE})
+    with tenant_context(a.pk):
+        assert draft.lines.count() == 1
+        assert AuditEvent.objects.count() == events
+
+
+def test_b_cannot_use_the_tax_rate_or_product_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, a line naming A's tax rate or product is refused on a new and an existing draft.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        rate = TaxRate.objects.create(name="VAT", rate_bp=2000)
+        product = Product.objects.create(name="Widget", unit_price=100)
+    with tenant_context(b.pk):
+        customer = Customer.objects.create(name="Beta")
+        draft = save_draft(
+            owner_of(b), Invoice(customer=customer), [DraftLine("Widget", Decimal(1), 100)]
+        )
+        for extra, message in (
+            ({"tax_rate_ids": [rate.pk]}, "Tax rate not found."),
+            ({"product_id": product.pk}, "Product not found."),
+        ):
+            with pytest.raises(ToolError, match=message):
+                call_tool(
+                    owner_of(b),
+                    "create_draft_invoice",
+                    {"customer_id": customer.pk, "lines": [{**LINE, **extra}]},
+                )
+            with pytest.raises(ToolError, match=message):
+                call_tool(
+                    owner_of(b), "add_invoice_line", {"invoice_id": str(draft.pk), **LINE, **extra}
+                )
+        assert Invoice.objects.get().pk == draft.pk
+        assert draft.lines.count() == 1
+
+
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
@@ -133,10 +208,12 @@ def test_b_cannot_explain_a_match_of_a(tenants: tuple[Tenant, Tenant]) -> None:
         ("list_overdue", {}),
         ("get_customer", {"customer_id": 1}),
         ("explain_match", {"proposal_id": "00000000-0000-0000-0000-000000000000"}),
+        ("create_draft_invoice", {"customer_id": 1}),
+        ("add_invoice_line", {"invoice_id": "00000000-0000-0000-0000-000000000000", **LINE}),
     ],
 )
 def test_a_principal_of_a_is_refused_while_b_is_current(
-    tenants: tuple[Tenant, Tenant], name: str, arguments: dict[str, str]
+    tenants: tuple[Tenant, Tenant], name: str, arguments: dict[str, object]
 ) -> None:
     """A principal of A cannot call any tool while B is the current tenant.
 
