@@ -715,6 +715,18 @@ GRAPHQL_ISOLATION_CASES: frozenset[str] = frozenset(
 The cases are in test_graphql."""
 
 
+AI_TOOL_ISOLATION_CASES: frozenset[str] = frozenset(
+    {
+        "search_invoices",
+        "get_invoice",
+        "list_overdue",
+    }
+)
+"""Names of the assistant tools that have isolation cases; add every new tool here.
+
+The cases are in test_ai_tools."""
+
+
 def project_task_names(celery_app: Celery) -> list[str]:
     """List the Celery tasks registered by project modules.
 

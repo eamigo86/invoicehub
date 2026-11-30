@@ -15,6 +15,7 @@ from tenancy.admin import TenantModelAdmin
 from tenancy.models import Tenant, TenantModel
 from tenancy.operations import POLICY, POLICY_QUAL
 from tests.isolation.registry import (
+    AI_TOOL_ISOLATION_CASES,
     FACTORIES,
     GRAPHQL_ISOLATION_CASES,
     SERVICE_ISOLATION_CASES,
@@ -239,6 +240,14 @@ def test_service_discovery_walks_the_submodules_of_a_services_package(
     (package / "invoices.py").write_text("def issue():\n    pass\n\n\ndef _helper():\n    pass\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     assert service_functions("sampleapp.services") == ["sampleapp.services.invoices.issue"]
+
+
+def test_every_assistant_tool_has_isolation_cases() -> None:
+    """An assistant tool added without listing it in the registry fails here."""
+    from assistant.tools import TOOLS
+
+    assert TOOLS, "no assistant tool found, the check would be vacuous"
+    assert sorted(set(TOOLS) - AI_TOOL_ISOLATION_CASES) == []
 
 
 def test_every_celery_task_has_isolation_cases() -> None:
