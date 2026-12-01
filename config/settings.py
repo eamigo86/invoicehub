@@ -45,6 +45,14 @@ LLM_CAPABLE_MODEL: str = env("LLM_CAPABLE_MODEL", default="anthropic/claude-sonn
 LLM_STRUCTURED_OUTPUT_MODELS: list[str] = env.list(
     "LLM_STRUCTURED_OUTPUT_MODELS", default=[LLM_CHEAP_MODEL, LLM_CAPABLE_MODEL]
 )
+# Monthly caps in millionths of a dollar, like LLMCall.cost_micros. Once this month's (UTC) spend
+# reaches either cap, model calls are refused; the global cap protects the public demo.
+LLM_TENANT_MONTHLY_BUDGET_MICROS: int = env.int(
+    "LLM_TENANT_MONTHLY_BUDGET_MICROS", default=5_000_000
+)
+LLM_GLOBAL_MONTHLY_BUDGET_MICROS: int = env.int(
+    "LLM_GLOBAL_MONTHLY_BUDGET_MICROS", default=50_000_000
+)
 
 CACHES = {
     "default": {

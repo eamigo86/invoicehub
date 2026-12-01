@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from pydantic import ValidationError as SchemaError
 
 from assistant.models import LLMCall
+from assistant.services import add_to_global_spend, budget_spent
 from assistant.tools import Tool, ToolError, call_tool, describe_validation_error
 from tenancy.context import require_current_tenant_id
 from tenancy.permissions import Principal
@@ -38,6 +39,10 @@ Transport = Callable[[str, dict[str, str], dict[str, Any]], dict[str, Any]]
 
 class LLMError(Exception):
     """A model call that failed or gave no usable answer."""
+
+
+class BudgetExceeded(LLMError):
+    """A model call refused because this month's AI budget is spent."""
 
 
 class LLMClient(Protocol):
@@ -153,6 +158,7 @@ class OpenRouterClient:
             The message of the first choice and the saved record of the call.
 
         Raises:
+            BudgetExceeded: When this month's budget of the tenant or the platform is spent.
             LLMError: When no key is configured, the request fails or the answer has no
                 message.
             PermissionDenied: When the principal belongs to a tenant other than the active one.
@@ -161,6 +167,12 @@ class OpenRouterClient:
             raise LLMError("OPENROUTER_API_KEY is not set.")
         if self._principal.tenant_id != require_current_tenant_id():
             raise PermissionDenied("principal belongs to another tenant")
+        # This durable block also refuses a call made inside a caller's transaction, before
+        # anything is sent.
+        with transaction.atomic(durable=True):
+            spent = budget_spent()
+        if spent:
+            raise BudgetExceeded("This month's AI budget is spent.")
         started = time.monotonic()
         try:
             response = self._transport(
@@ -209,6 +221,7 @@ class OpenRouterClient:
                 latency_ms=latency_ms,
                 outcome=outcome,
             )
+            add_to_global_spend(call.cost_micros)
         return call
 
     def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:

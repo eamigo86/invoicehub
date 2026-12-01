@@ -219,7 +219,7 @@ def test_service_discovery_finds_own_functions_and_skips_imports_and_missing_mod
     names = project_service_functions()
     assert "billing.services.save_customer" in names
     assert "billing.services.require_permission" not in names
-    assert project_service_functions(labels=("billing", "assistant")) == [
+    assert project_service_functions(labels=("billing", "accounts")) == [
         n for n in names if n.startswith("billing.")
     ]
 

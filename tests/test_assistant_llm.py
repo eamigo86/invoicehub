@@ -792,9 +792,11 @@ def test_a_model_call_inside_a_transaction_is_refused(principal: Principal) -> N
     Args:
         principal: Principal the client acts for.
     """
-    client = OpenRouterClient(principal, FakeTransport(reply(content='{"total_cents": 1}')))
+    transport = FakeTransport(reply(content='{"total_cents": 1}'))
+    client = OpenRouterClient(principal, transport)
     with pytest.raises(RuntimeError, match="durable"), transaction.atomic():
         client.complete_structured([], Total, model=MODEL)
+    assert transport.calls == []
     assert not LLMCall.objects.exists()
 
 
