@@ -65,12 +65,15 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings"
-addopts = "--strict-markers"
-markers = ["isolation: tenant isolation suite"]
+addopts = "--strict-markers -m \"not eval\""
+markers = [
+    "isolation: tenant isolation suite",
+    "eval: AI evals that call OpenRouter for real; run with -m eval",
+]
 
 [tool.coverage.run]
 source = ["."]
-omit = ["*/migrations/*", "tests/*", "manage.py", "config/asgi.py", "config/wsgi.py"]
+omit = ["*/migrations/*", "tests/*", "manage.py", "config/asgi.py", "config/wsgi.py", "evals/conftest.py", "evals/test_*.py"]
 
 [tool.coverage.report]
 fail_under = 85
