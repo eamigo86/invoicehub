@@ -12,13 +12,14 @@ from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from pydantic import BaseModel, Field
 
 from assistant.llm import TOOL_DATA_RULE, LLMError, OpenRouterClient, delimit, post_json
 from assistant.models import LLMCall
 from assistant.tools import TOOLS
 from billing.models import Customer, Invoice
-from tenancy.context import tenant_context
+from tenancy.context import current_tenant_id, tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.test_payments import issued_invoice, make_tenant
@@ -101,6 +102,19 @@ def api_key(settings: Any) -> None:
         settings: pytest-django settings fixture.
     """
     settings.OPENROUTER_API_KEY = "test-key-not-real"
+
+
+@pytest.fixture
+def tenant(untransacted_tenant: Tenant) -> Tenant:
+    """Use the tenant that is active outside an atomic block, which the model client requires.
+
+    Args:
+        untransacted_tenant: Tenant made active without an atomic block of its own.
+
+    Returns:
+        The tenant.
+    """
+    return untransacted_tenant
 
 
 @pytest.fixture
@@ -770,3 +784,33 @@ def test_a_call_is_labelled_by_model_and_outcome() -> None:
     """The label names the model and how the call ended."""
     call = LLMCall(model="vendor/small", outcome=LLMCall.Outcome.INVALID)
     assert str(call) == "vendor/small invalid"
+
+
+def test_a_model_call_inside_a_transaction_is_refused(principal: Principal) -> None:
+    """Usage rows commit on their own, so a call made inside a caller's transaction fails.
+
+    Args:
+        principal: Principal the client acts for.
+    """
+    client = OpenRouterClient(principal, FakeTransport(reply(content='{"total_cents": 1}')))
+    with pytest.raises(RuntimeError, match="durable"), transaction.atomic():
+        client.complete_structured([], Total, model=MODEL)
+    assert not LLMCall.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_recorded_row_survives_a_later_rollback() -> None:
+    """The usage row is committed by the call, so rolling back the caller afterwards keeps it."""
+    tenant = make_tenant()
+    token = current_tenant_id.set(tenant.pk)
+    try:
+        transport = FakeTransport(reply(content='{"total_cents": 1}'))
+        client = OpenRouterClient(Principal(tenant.pk, frozenset()), transport)
+        client.complete_structured([], Total, model=MODEL)
+        with transaction.atomic():
+            LLMCall.objects.all().delete()
+            transaction.set_rollback(True)
+        with transaction.atomic():
+            assert LLMCall.objects.count() == 1
+    finally:
+        current_tenant_id.reset(token)

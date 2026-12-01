@@ -16,6 +16,7 @@ from billing.services import DraftLine, save_draft
 from tenancy.context import tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
+from tests.conftest import active_without_transaction
 from tests.test_assistant_llm import FakeTransport, reply
 from tests.test_payments import issued_invoice, make_tenant
 from tests.test_reconciliation_apply import due_invoice, propose
@@ -250,10 +251,10 @@ def test_b_does_not_see_the_model_usage_of_a(tenants: tuple[Tenant, Tenant]) -> 
     """
     a, b = tenants
     transport = FakeTransport(reply(content="hi"))
-    with tenant_context(a.pk):
+    with active_without_transaction(a.pk):
         OpenRouterClient(owner_of(a), transport).run_tools([], [], model="vendor/m")
         assert LLMCall.objects.count() == 1
-    with tenant_context(b.pk):
+    with active_without_transaction(b.pk):
         assert not LLMCall.objects.exists()
 
 
@@ -267,7 +268,7 @@ def test_a_client_of_a_is_refused_while_b_is_current(tenants: tuple[Tenant, Tena
     a, b = tenants
     transport = FakeTransport()
     client = OpenRouterClient(owner_of(a), transport)
-    with tenant_context(b.pk), pytest.raises(PermissionDenied):
+    with active_without_transaction(b.pk), pytest.raises(PermissionDenied):
         client.run_tools([], [], model="vendor/m")
     assert transport.calls == []
     for tenant in tenants:

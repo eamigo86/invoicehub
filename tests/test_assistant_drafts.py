@@ -22,6 +22,19 @@ CANNED = DraftInvoice(
 )
 
 
+@pytest.fixture
+def tenant(untransacted_tenant: Tenant) -> Tenant:
+    """Use the tenant that is active outside an atomic block, which the model client requires.
+
+    Args:
+        untransacted_tenant: Tenant made active without an atomic block of its own.
+
+    Returns:
+        The tenant.
+    """
+    return untransacted_tenant
+
+
 class FakeClient:
     """LLMClient that records the request and returns a canned draft."""
 

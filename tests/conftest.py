@@ -2,18 +2,21 @@
 
 import os
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
+from django.db import connection
 from hypothesis import settings
 
 from accounts.models import User
 from billing.models import Customer
 from reconciliation.models import BankAccount
-from tenancy.context import tenant_context
+from tenancy.context import apply_tenant, current_tenant_id, tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.test_payments import make_tenant
@@ -110,6 +113,41 @@ def enqueued_reconcile(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     delay = MagicMock()
     monkeypatch.setattr(reconcile_run, "delay", delay)
     return delay
+
+
+@contextmanager
+def active_without_transaction(tenant_id: UUID) -> Iterator[None]:
+    """Make a tenant active without opening an atomic block of its own.
+
+    The model client refuses to run inside an atomic block, which tenant_context always
+    opens. The test transaction already exists, so the tenant is applied to it directly and
+    only the context variable is reset on exit.
+
+    Args:
+        tenant_id: Tenant to activate.
+
+    Yields:
+        Nothing; the tenant is active while the block runs.
+    """
+    token = current_tenant_id.set(tenant_id)
+    try:
+        with connection.cursor() as cursor:
+            apply_tenant(cursor, tenant_id)
+        yield
+    finally:
+        current_tenant_id.reset(token)
+
+
+@pytest.fixture
+def untransacted_tenant() -> Generator[Tenant]:
+    """Create a tenant and make it the active one without an atomic block of its own.
+
+    Yields:
+        The tenant.
+    """
+    tenant = make_tenant()
+    with active_without_transaction(tenant.pk):
+        yield tenant
 
 
 @pytest.fixture
