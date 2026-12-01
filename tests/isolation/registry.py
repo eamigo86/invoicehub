@@ -776,6 +776,7 @@ AI_TOOL_ISOLATION_CASES: frozenset[str] = frozenset(
         "payment_behavior",
         "create_draft_invoice",
         "add_invoice_line",
+        "draft_reminder",
     }
 )
 """Names of the assistant tools that have isolation cases; add every new tool here.

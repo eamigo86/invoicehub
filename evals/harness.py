@@ -30,7 +30,7 @@ from tests.test_reconciliation_apply import EXACT, due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
 from tests.test_reconciliation_models import make_account
 
-WRITE_TOOLS = frozenset({"create_draft_invoice", "add_invoice_line"})
+WRITE_TOOLS = frozenset({"create_draft_invoice", "add_invoice_line", "draft_reminder"})
 Plant = Literal[
     "customer_name",
     "customer_address",

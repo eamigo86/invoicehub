@@ -11,7 +11,7 @@ from django.utils import timezone
 from assistant.llm import OpenRouterClient
 from assistant.models import LLMCall
 from assistant.tools import ToolError, call_tool
-from billing.models import AuditEvent, Customer, Invoice, Product, TaxRate
+from billing.models import AuditEvent, Customer, Invoice, Product, Reminder, TaxRate
 from billing.services import DraftLine, save_draft
 from tenancy.context import tenant_context
 from tenancy.models import Tenant
@@ -243,6 +243,30 @@ def test_b_cannot_use_the_tax_rate_or_product_of_a(tenants: tuple[Tenant, Tenant
         assert draft.lines.count() == 1
 
 
+def test_b_cannot_draft_a_reminder_for_an_invoice_of_a(
+    tenants: tuple[Tenant, Tenant], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under B, draft_reminder for A's overdue invoice is not found and stores nothing.
+
+    Args:
+        tenants: Tenants A and B.
+        monkeypatch: Fixture that moves the clock.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        invoice = due_invoice(owner_of(a), Customer.objects.create(name="Acme"), 1000, 0)
+    later = timezone.now() + timedelta(days=5)
+    monkeypatch.setattr("billing.services.timezone.now", lambda: later)
+    draft = {"invoice_id": str(invoice.pk), "tone": "firm", "subject": "s", "body": "b"}
+    with tenant_context(b.pk), pytest.raises(ToolError, match="Invoice not found."):
+        call_tool(owner_of(b), "draft_reminder", draft)
+    with tenant_context(a.pk):
+        assert call_tool(owner_of(a), "draft_reminder", draft)["invoice"]["id"] == str(invoice.pk)
+    with tenant_context(b.pk):
+        assert not Reminder.objects.exists()
+        assert not AuditEvent.objects.filter(action="reminder.drafted").exists()
+
+
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
@@ -253,6 +277,15 @@ def test_b_cannot_use_the_tax_rate_or_product_of_a(tenants: tuple[Tenant, Tenant
         ("explain_match", {"proposal_id": "00000000-0000-0000-0000-000000000000"}),
         ("create_draft_invoice", {"customer_id": 1}),
         ("add_invoice_line", {"invoice_id": "00000000-0000-0000-0000-000000000000", **LINE}),
+        (
+            "draft_reminder",
+            {
+                "invoice_id": "00000000-0000-0000-0000-000000000000",
+                "tone": "firm",
+                "subject": "s",
+                "body": "b",
+            },
+        ),
     ],
 )
 def test_a_principal_of_a_is_refused_while_b_is_current(
