@@ -1,0 +1,94 @@
+name: AI evals
+
+# RFC 0006: evals call the cheap model for real and gate pull requests that can change AI
+# behavior. Pull requests without access to the secret (forks, Dependabot) skip with a notice.
+on:
+  pull_request:
+    paths:
+      - "assistant/**"
+      - "evals/**"
+      - "config/settings.py"
+      - ".github/workflows/evals.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      # The secrets context is not available in a job condition, so this job checks it.
+      - id: check
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -n "$OPENROUTER_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=AI evals skipped::The OPENROUTER_API_KEY secret is not available to this run (for example, a pull request from a fork), so the AI evals did not run."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  evals:
+    needs: key
+    if: needs.key.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-superuser-pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SECRET_KEY: ci-only-not-a-secret
+      DATABASE_URL: postgres://invoicehub_migrator:migrator-dev-pw@localhost:5432/invoicehub
+      DATABASE_APP_ROLE: invoicehub_app
+      CELERY_BROKER_URL: redis://localhost:6379/0
+      CACHE_URL: redis://localhost:6379/1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+      # Importing the apps loads WeasyPrint, which needs these libraries.
+      - name: Install WeasyPrint system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core
+      - run: uv sync --frozen
+      - name: Create database roles
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: ci-superuser-pw
+        run: sh docker/postgres/init-roles.sh
+      # The eval tests fail under their thresholds and write their report to the step summary.
+      - name: Run the AI evals
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: uv run pytest -m eval -p no:cacheprovider
