@@ -445,7 +445,13 @@ def concrete_tenant_models() -> list[type[TenantModel]]:
 BUSINESS_APPS = ("billing", "reconciliation", "assistant")
 """Apps whose models hold business data; add every future business app here."""
 
-NON_TENANT_ALLOWLIST: frozenset[str] = frozenset()
+NON_TENANT_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        # Platform-wide monthly AI spend total with no tenant data; it lets the global cap be
+        # checked without any database role that bypasses Row-Level Security.
+        "assistant.MonthlySpend",
+    }
+)
 """Labels such as billing.country of models deliberately shared by all tenants."""
 
 
@@ -688,6 +694,8 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
         "reconciliation.services.list_bank_accounts",
         "reconciliation.services.list_statement_imports",
         "reconciliation.services.reconciliation_summary",
+        "assistant.services.budget_spent",
+        "assistant.services.add_to_global_spend",
     }
 )
 """Dotted names of the service functions that have isolation cases; add every new one here.

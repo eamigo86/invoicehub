@@ -14,7 +14,9 @@ DUMP = (
     "'user_model': settings.AUTH_USER_MODEL, 'mailers': settings.MAILERS, "
     "'graphiql': settings.GRAPHIQL_TOKEN, 'static': settings.STATICFILES_DIRS, "
     "'llm': [settings.OPENROUTER_BASE_URL, settings.OPENROUTER_API_KEY, settings.LLM_CHEAP_MODEL, "
-    "settings.LLM_CAPABLE_MODEL, settings.LLM_STRUCTURED_OUTPUT_MODELS]}, default=str))"
+    "settings.LLM_CAPABLE_MODEL, settings.LLM_STRUCTURED_OUTPUT_MODELS], "
+    "'budget': [settings.LLM_TENANT_MONTHLY_BUDGET_MICROS, "
+    "settings.LLM_GLOBAL_MONTHLY_BUDGET_MICROS]}, default=str))"
 )
 
 
@@ -93,6 +95,27 @@ def test_llm_settings_default_to_no_key_and_the_two_models() -> None:
     assert key == ""
     assert (cheap, capable) == ("anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5")
     assert structured == [cheap, capable]
+
+
+def test_llm_budgets_default_to_five_and_fifty_dollars() -> None:
+    """The monthly caps are in millionths of a dollar: 5 per tenant and 50 for the platform."""
+    result = run_settings({"SECRET_KEY": "k", "DATABASE_URL": "postgres://u:p@h:1/d"})
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["budget"] == [5_000_000, 50_000_000]
+
+
+def test_llm_budgets_come_from_the_environment() -> None:
+    """Both monthly caps are read from the environment as integers."""
+    result = run_settings(
+        {
+            "SECRET_KEY": "k",
+            "DATABASE_URL": "postgres://u:p@h:1/d",
+            "LLM_TENANT_MONTHLY_BUDGET_MICROS": "123",
+            "LLM_GLOBAL_MONTHLY_BUDGET_MICROS": "456",
+        }
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["budget"] == [123, 456]
 
 
 def test_llm_settings_come_from_the_environment() -> None:

@@ -52,3 +52,27 @@ class LLMCall(TenantModel):
             A label such as anthropic/claude-haiku-5.5 ok.
         """
         return f"{self.model} {self.outcome}"
+
+
+class MonthlySpend(models.Model):
+    """The platform-wide AI spend of one UTC month.
+
+    The row holds only the total of all tenants, with no tenant id or any tenant data. That is
+    why it needs no Row-Level Security, and it lets the global cap be checked without any
+    database role that bypasses Row-Level Security.
+
+    Attributes:
+        month: First day of the UTC month.
+        cost_micros: Total cost of the month in millionths of a dollar.
+    """
+
+    month = models.DateField(unique=True)
+    cost_micros = models.PositiveBigIntegerField(default=0)
+
+    def __str__(self) -> str:
+        """Describe the row by month and total.
+
+        Returns:
+            A label such as 2026-11-01 1250.
+        """
+        return f"{self.month} {self.cost_micros}"
