@@ -5,10 +5,11 @@ Models are reached through OpenRouter's OpenAI-compatible chat completions API.
 
 import contextlib
 import json
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Protocol, TypeVar
 
 from django.conf import settings
@@ -17,7 +18,9 @@ from django.core.serializers.json import DjangoJSONEncoder
 from pydantic import BaseModel
 from pydantic import ValidationError as SchemaError
 
+from assistant.models import LLMCall
 from assistant.tools import Tool, ToolError, call_tool, describe_validation_error
+from tenancy.context import require_current_tenant_id
 from tenancy.permissions import Principal
 
 TIMEOUT_SECONDS = 60
@@ -136,30 +139,71 @@ class OpenRouterClient:
         self._principal = principal
         self._transport = transport
 
-    def _chat(self, payload: dict[str, Any]) -> Message:
-        """Send one chat completion request.
+    def _chat(self, payload: dict[str, Any]) -> tuple[Message, LLMCall]:
+        """Send one chat completion request and record its usage.
 
         Args:
             payload: Body of the request.
 
         Returns:
-            The message of the first choice.
+            The message of the first choice and the saved record of the call.
 
         Raises:
-            LLMError: When no key is configured or the answer has no message.
+            LLMError: When no key is configured, the request fails or the answer has no
+                message.
+            PermissionDenied: When the principal belongs to a tenant other than the active one.
         """
         if not settings.OPENROUTER_API_KEY:
             raise LLMError("OPENROUTER_API_KEY is not set.")
-        response = self._transport(
-            f"{settings.OPENROUTER_BASE_URL}/chat/completions",
-            {"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"},
-            payload,
-        )
+        if self._principal.tenant_id != require_current_tenant_id():
+            raise PermissionDenied("principal belongs to another tenant")
+        started = time.monotonic()
+        try:
+            response = self._transport(
+                f"{settings.OPENROUTER_BASE_URL}/chat/completions",
+                {"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"},
+                payload,
+            )
+        except LLMError:
+            self._record(payload, {}, started, LLMCall.Outcome.ERROR)
+            raise
         try:
             message: Message = response["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
+            self._record(payload, response, started, LLMCall.Outcome.ERROR)
             raise LLMError("OpenRouter gave no answer.") from exc
-        return message
+        return message, self._record(payload, response, started, LLMCall.Outcome.OK)
+
+    def _record(
+        self, payload: dict[str, Any], response: dict[str, Any], started: float, outcome: str
+    ) -> LLMCall:
+        """Save the usage of one request for the tenant of the principal.
+
+        Args:
+            payload: Body of the request, which names the model asked for.
+            response: Answer of the provider, empty when the request failed.
+            started: Monotonic time at which the request was sent.
+            outcome: How the call ended.
+
+        Returns:
+            The saved record.
+        """
+        latency_ms = int((time.monotonic() - started) * 1000)
+        usage = response.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        micros = (Decimal(str(usage.get("cost") or 0)) * 1_000_000).quantize(
+            Decimal(1), rounding=ROUND_HALF_UP
+        )
+        call: LLMCall = LLMCall.objects.create(
+            tenant_id=self._principal.tenant_id,
+            model=response.get("model") or payload["model"],
+            prompt_tokens=usage.get("prompt_tokens") or 0,
+            completion_tokens=usage.get("completion_tokens") or 0,
+            cost_micros=int(micros),
+            latency_ms=latency_ms,
+            outcome=outcome,
+        )
+        return call
 
     def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
         """Return a response parsed and validated into the schema.
@@ -196,11 +240,13 @@ class OpenRouterClient:
             ]
         problems = ""
         for _ in range(2):
-            answer = self._chat(payload)
+            answer, record = self._chat(payload)
             content = answer.get("content")
             try:
                 return schema.model_validate_json(content or "")
             except SchemaError as exc:
+                record.outcome = LLMCall.Outcome.INVALID
+                record.save(update_fields=["outcome"])
                 problems = describe_validation_error(exc)
                 payload["messages"] = [
                     *payload["messages"],
@@ -247,7 +293,7 @@ class OpenRouterClient:
             ]
         used = 0
         while True:
-            answer = self._chat({**payload, "messages": list(conversation)})
+            answer, _ = self._chat({**payload, "messages": list(conversation)})
             calls = answer.get("tool_calls")
             if not calls:
                 return str(answer.get("content") or "")

@@ -2,17 +2,21 @@
 
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 
+from assistant.llm import OpenRouterClient
+from assistant.models import LLMCall
 from assistant.tools import ToolError, call_tool
 from billing.models import AuditEvent, Customer, Invoice, Product, TaxRate
 from billing.services import DraftLine, save_draft
 from tenancy.context import tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
+from tests.test_assistant_llm import FakeTransport, reply
 from tests.test_payments import issued_invoice, make_tenant
 from tests.test_reconciliation_apply import due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
@@ -225,3 +229,47 @@ def test_a_principal_of_a_is_refused_while_b_is_current(
     a, b = tenants
     with tenant_context(b.pk), pytest.raises(PermissionDenied):
         call_tool(owner_of(a), name, arguments)
+
+
+@pytest.fixture(autouse=False)
+def key(settings: Any) -> None:
+    """Give the client an obviously fake key.
+
+    Args:
+        settings: pytest-django settings fixture.
+    """
+    settings.OPENROUTER_API_KEY = "test-key-not-real"
+
+
+@pytest.mark.usefixtures("key")
+def test_b_does_not_see_the_model_usage_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Usage recorded by A's client is visible under A and invisible under B.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    transport = FakeTransport(reply(content="hi"))
+    with tenant_context(a.pk):
+        OpenRouterClient(owner_of(a), transport).run_tools([], [], model="vendor/m")
+        assert LLMCall.objects.count() == 1
+    with tenant_context(b.pk):
+        assert not LLMCall.objects.exists()
+
+
+@pytest.mark.usefixtures("key")
+def test_a_client_of_a_is_refused_while_b_is_current(tenants: tuple[Tenant, Tenant]) -> None:
+    """A client of A used under B sends nothing and records nothing in either tenant.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    transport = FakeTransport()
+    client = OpenRouterClient(owner_of(a), transport)
+    with tenant_context(b.pk), pytest.raises(PermissionDenied):
+        client.run_tools([], [], model="vendor/m")
+    assert transport.calls == []
+    for tenant in tenants:
+        with tenant_context(tenant.pk):
+            assert not LLMCall.objects.exists()
