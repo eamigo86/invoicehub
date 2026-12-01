@@ -33,7 +33,7 @@ from tenancy.context import tenant_context
 from tenancy.models import ApiToken, Membership, Tenant, TenantModel
 from tenancy.permissions import TOKEN_SCOPES, Permission, Principal
 from tenancy.tokens import issue_token
-from tests.test_assistant_llm import FakeTransport, usage_reply
+from tests.test_assistant_llm import FakeTransport, call, reply, tool_result, usage_reply
 from tests.test_payments import issued_invoice
 from tests.test_reconciliation_apply import propose
 from tests.test_reconciliation_engine import make_tx
@@ -2970,3 +2970,133 @@ def test_an_api_token_cannot_confirm_an_ai_draft(world: World, model: FakeTransp
     assert response.status_code == 302
     assert response.headers["Location"].startswith("/accounts/login/")
     assert invoice_counts(world) == before
+
+
+AI_ASK = "/ai/ask/"
+
+
+@pytest.fixture
+def asker(world: World, monkeypatch: pytest.MonkeyPatch, settings: Any) -> FakeTransport:
+    """Put a fake model with no queued answers behind the question page and give it a key.
+
+    Args:
+        world: Two-tenant world.
+        monkeypatch: Pytest monkeypatch fixture.
+        settings: Pytest-django settings fixture.
+
+    Returns:
+        The transport; tests queue its answers.
+    """
+    settings.OPENROUTER_API_KEY = "test-key-not-real"
+    transport = FakeTransport()
+    monkeypatch.setattr(
+        "web.ai.OpenRouterClient", lambda principal: OpenRouterClient(principal, transport)
+    )
+    return transport
+
+
+def reference_of(tenant: Tenant, cents: int) -> Invoice:
+    """Find the invoice the world issued in a tenant.
+
+    Args:
+        tenant: Tenant to read.
+        cents: Total of the invoice.
+
+    Returns:
+        The invoice.
+    """
+    with tenant_context(tenant.pk):
+        invoice: Invoice = Invoice.objects.get(total=cents)
+    return invoice
+
+
+def test_an_answer_links_only_the_invoices_of_a(world: World, asker: FakeTransport) -> None:
+    """A cited reference that only B has stays plain text, and no link points at B's rows.
+
+    Args:
+        world: Two-tenant world.
+        asker: Transport behind the model client.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        only_b = issued_invoice(owner, Customer.objects.get(), 5000)
+    a_invoice = reference_of(world.a, A_CENTS)
+    asker.responses.append(usage_reply(f"See [{a_invoice.reference}, {only_b.reference}]."))
+    body = world.client.post(AI_ASK, {"question": "What did I bill?"}).content.decode()
+    assert f'href="/invoices/{a_invoice.pk}/"' in body
+    assert f">{only_b.reference}</a>" not in body
+    assert only_b.reference in body
+    assert str(only_b.pk) not in body
+    assert str(reference_of(world.b, B_CENTS).pk) not in body
+
+
+def test_the_tools_behind_an_answer_read_only_the_rows_of_a(
+    world: World, asker: FakeTransport
+) -> None:
+    """The model's search runs for A: its result holds A's total and never B's.
+
+    Args:
+        world: Two-tenant world.
+        asker: Transport behind the model client.
+    """
+    asker.responses += [
+        reply(content=None, tool_calls=[call("search_invoices", "{}")]),
+        reply(content="One invoice."),
+    ]
+    response = world.client.post(AI_ASK, {"question": "List my invoices"})
+    assert response.status_code == 200
+    result = tool_result(asker)["content"]
+    assert str(A_CENTS) in result
+    assert str(B_CENTS) not in result
+    assert "Secret Corp" not in result
+
+
+def test_the_ask_call_is_recorded_for_a_only(world: World, asker: FakeTransport) -> None:
+    """The usage row of the answer belongs to the active tenant.
+
+    Args:
+        world: Two-tenant world.
+        asker: Transport behind the model client.
+    """
+    asker.responses.append(usage_reply("Nothing."))
+    world.client.post(AI_ASK, {"question": "Anything?"})
+    with tenant_context(world.a.pk):
+        assert LLMCall.objects.count() == 1
+    with tenant_context(world.b.pk):
+        assert LLMCall.objects.count() == 0
+
+
+def test_a_tampered_session_tenant_reaches_no_ask_page(world: World, asker: FakeTransport) -> None:
+    """With B in the session, the page sends ann to the picker and nothing is sent.
+
+    Args:
+        world: Two-tenant world.
+        asker: Transport behind the model client.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    for response in (world.client.get(AI_ASK), world.client.post(AI_ASK, {"question": "Hi"})):
+        assert response.status_code == 302
+        assert response.headers["Location"].startswith("/tenants/?next=")
+    assert asker.calls == []
+
+
+def test_an_api_token_does_not_open_the_ask_page(world: World, asker: FakeTransport) -> None:
+    """A token of B sent to the question route is not a session.
+
+    Args:
+        world: Two-tenant world.
+        asker: Transport behind the model client.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_READ])
+    headers = {"Authorization": f"Bearer {raw}"}
+    for response in (
+        Client().get(AI_ASK, headers=headers),
+        Client().post(AI_ASK, {"question": "Hi"}, headers=headers),
+    ):
+        assert response.status_code == 302
+        assert response.headers["Location"].startswith("/accounts/login/")
+    assert asker.calls == []

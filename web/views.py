@@ -78,6 +78,7 @@ def dashboard(request: HttpRequest) -> HttpResponse:
     context = {
         "invoices": invoice_summary(principal),
         "reconciliation": reconciliation_summary(principal),
+        "ai_enabled": bool(settings.OPENROUTER_API_KEY),
     }
     return render(request, "web/dashboard.html", context)
 
