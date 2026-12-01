@@ -1,0 +1,86 @@
+# Overdue invoices at 2026-11-16, each with the payment history of its customer.
+# The tone is the one the writer prompt prescribes: urgent over 60 days overdue, otherwise firm
+# for a customer that paid late or has another overdue invoice, otherwise friendly.
+- id: rd-01
+  customer: Maple Leaf Hardware
+  currency: USD
+  total_cents: 125000
+  issued: 2026-10-05
+  due: 2026-11-04
+  on_time: 3
+  tone: friendly
+- id: rd-02
+  customer: Juniper Print Shop
+  currency: USD
+  total_cents: 48000
+  issued: 2026-10-12
+  due: 2026-11-11
+  tone: friendly
+- id: rd-03
+  customer: Cedar Ridge Outfitters
+  currency: CAD
+  total_cents: 340000
+  issued: 2026-09-02
+  due: 2026-10-02
+  on_time: 2
+  tone: friendly
+- id: rd-04
+  customer: Lakeside Dental
+  currency: USD
+  total_cents: 220000
+  issued: 2026-09-27
+  due: 2026-10-27
+  on_time: 1
+  late_days: [10]
+  tone: firm
+- id: rd-05
+  customer: Granite Peak Fitness
+  currency: USD
+  total_cents: 75000
+  issued: 2026-10-02
+  due: 2026-11-01
+  on_time: 4
+  other_overdue: 1
+  tone: firm
+- id: rd-06
+  customer: Redwood Consulting
+  currency: USD
+  total_cents: 900000
+  paid_cents: 300000
+  issued: 2026-09-17
+  due: 2026-10-17
+  late_days: [12, 30]
+  tone: firm
+- id: rd-07
+  customer: Copper Kettle Cafe
+  currency: USD
+  total_cents: 64050
+  issued: 2026-09-07
+  due: 2026-10-07
+  late_days: [5, 8, 40]
+  other_overdue: 1
+  tone: firm
+- id: rd-08
+  customer: Silverline Freight
+  currency: USD
+  total_cents: 1500000
+  issued: 2026-08-02
+  due: 2026-09-01
+  on_time: 5
+  tone: urgent
+- id: rd-09
+  customer: Harvest Moon Farms
+  currency: USD
+  total_cents: 432199
+  issued: 2026-07-14
+  due: 2026-08-13
+  late_days: [20, 25]
+  tone: urgent
+- id: rd-10
+  customer: Northern Lights Tours
+  currency: CAD
+  total_cents: 500000
+  paid_cents: 125000
+  issued: 2026-06-19
+  due: 2026-07-19
+  tone: urgent
