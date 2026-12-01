@@ -122,6 +122,12 @@ the ports with environment variables or a `.env` file.
 | Mailpit UI | http://localhost:8025 | `MAILPIT_UI_PORT` |
 | Mailpit SMTP | localhost:1025 | `MAILPIT_SMTP_PORT` |
 
+### AI assistant
+
+The assistant calls models through OpenRouter. Put `OPENROUTER_API_KEY` in your environment or in
+`.env`: Compose passes it to the web and worker containers, and host-side commands read it from
+`.env`. Without it, model calls fail with an error and the rest of the app keeps working.
+
 ### Database roles
 
 Containers connect to PostgreSQL as the unprivileged `invoicehub_app` role; only the migrate step
