@@ -211,6 +211,84 @@ def list_overdue_invoices(principal: Principal | None, min_days: int = 1) -> Que
     )
 
 
+@dataclass(frozen=True)
+class BilledTotal:
+    """What was billed to one customer in one currency over a period.
+
+    Attributes:
+        customer_id: Identifier of the customer.
+        customer_name: Name of the customer.
+        currency: Currency of every amount of the row.
+        invoice_count: Number of invoices issued, credit notes left out.
+        invoiced: Total of the invoices issued, in cents.
+        credited: Total of the credit notes issued, in cents.
+        references: References of those invoices and credit notes, in issue order.
+    """
+
+    customer_id: int
+    customer_name: str
+    currency: str
+    invoice_count: int
+    invoiced: int
+    credited: int
+    references: tuple[str, ...]
+
+    @property
+    def net(self) -> int:
+        """What was billed once the credit notes are taken off.
+
+        Returns:
+            The invoiced total minus the credited total, in cents.
+        """
+        return self.invoiced - self.credited
+
+
+def billed_totals(
+    principal: Principal | None, start: date, end: date, customer_id: int | None = None
+) -> list[BilledTotal]:
+    """Add up the invoices and credit notes issued in a period, per customer and currency.
+
+    Every document that left draft counts on its issue date, voided invoices included, so a
+    full credit note cancels the invoice it voids. Amounts in different currencies are never
+    added together.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+        start: First issue date of the period.
+        end: Last issue date of the period, included.
+        customer_id: Only the documents of this customer, or those of every customer when None.
+
+    Returns:
+        One row per customer and currency, ordered by currency and then by net, highest first.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    documents = (
+        Invoice.objects.exclude(status=Invoice.Status.DRAFT)
+        .filter(issue_date__range=(start, end))
+        .select_related("customer")
+        .order_by("issue_date", "issued_at", "reference")
+    )
+    if customer_id is not None:
+        documents = documents.filter(customer_id=customer_id)
+    # ponytail: grouped in Python, fine for a small business; aggregate in SQL for huge periods.
+    groups: dict[tuple[int, str], list[Invoice]] = {}
+    for document in documents:
+        groups.setdefault((document.customer_id, document.currency), []).append(document)
+    totals = [
+        BilledTotal(
+            docs[0].customer_id,
+            docs[0].customer.name,
+            docs[0].currency,
+            sum(d.kind == Invoice.Kind.INVOICE for d in docs),
+            sum(d.total for d in docs if d.kind == Invoice.Kind.INVOICE),
+            sum(d.total for d in docs if d.kind == Invoice.Kind.CREDIT_NOTE),
+            tuple(d.reference for d in docs),
+        )
+        for docs in groups.values()
+    ]
+    return sorted(totals, key=lambda t: (t.currency, -t.net, t.customer_name))
+
+
 def list_customers(principal: Principal | None) -> QuerySet[Customer]:
     """Return the customers the principal may read in the current tenant.
 

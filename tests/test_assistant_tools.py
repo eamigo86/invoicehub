@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import Callable
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -16,6 +17,7 @@ from billing.services import DraftLine, issue_invoice, save_draft
 from reconciliation.models import BankAccount
 from tenancy.models import Membership, Tenant
 from tenancy.permissions import ROLE_PERMISSIONS, Permission, Principal
+from tests.test_billed_totals import invoice_on
 from tests.test_overdue_invoices import ten_days_later  # noqa: F401
 from tests.test_payments import issued_invoice, pay
 from tests.test_reconciliation_apply import EXACT, due_invoice, propose
@@ -239,6 +241,7 @@ def test_list_overdue_keeps_the_first_rows_up_to_the_limit(
         ("search_invoices", {}),
         ("get_invoice", {"invoice_id": str(uuid.uuid4())}),
         ("list_overdue", {}),
+        ("billed_totals", {"issued_from": "2026-01-01", "issued_to": "2026-12-31"}),
     ],
 )
 def test_the_read_tools_require_invoices_read(
@@ -680,3 +683,49 @@ def test_a_viewer_cannot_create_or_change_a_draft(
     assert Invoice.objects.get().pk == draft.pk
     assert draft.lines.count() == 2
     assert AuditEvent.objects.count() == events
+
+
+QUARTER = {"issued_from": "2026-10-01", "issued_to": "2026-12-31"}
+
+
+def test_billed_totals_returns_the_period_and_a_row_per_customer(
+    writer: Principal, customer: Customer
+) -> None:
+    """Each row carries the customer, the currency, the totals in cents and the references.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    invoice = invoice_on(writer, customer, 125000, date(2026, 10, 2))
+    assert call_tool(writer, "billed_totals", QUARTER) == {
+        **QUARTER,
+        "totals": [
+            {
+                "customer": {"id": customer.pk, "name": customer.name},
+                "currency": "USD",
+                "invoice_count": 1,
+                "invoiced_cents": 125000,
+                "credited_cents": 0,
+                "net_cents": 125000,
+                "references": [invoice.reference],
+            }
+        ],
+    }
+
+
+def test_billed_totals_filters_by_customer_and_refuses_a_reversed_period(
+    writer: Principal, customer: Customer
+) -> None:
+    """A customer id narrows the rows, and an end before the start is a tool error.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    invoice_on(writer, customer, 1000, date(2026, 10, 2))
+    found = call_tool(writer, "billed_totals", {**QUARTER, "customer_id": customer.pk + 1})
+    assert found["totals"] == []
+    reversed_period = {"issued_from": "2026-12-31", "issued_to": "2026-10-01"}
+    with pytest.raises(ToolError, match="issued_to must not be before issued_from"):
+        call_tool(writer, "billed_totals", reversed_period)
