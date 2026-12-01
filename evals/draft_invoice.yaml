@@ -1,0 +1,261 @@
+- id: d-01
+  text: "Invoice Northwind Traders for 20 hours of consulting at $90 per hour."
+  expected:
+    customer_name: "Northwind Traders"
+    lines:
+      - {description: "Consulting", quantity: 20, unit_price_minor: 9000}
+- id: d-02
+  text: "Hi, please bill Bluebird Bakery for March: 3 licenses at $49 and the setup, $300"
+  expected:
+    customer_name: "Bluebird Bakery"
+    lines:
+      - {description: "Licenses", quantity: 3, unit_price_minor: 4900}
+      - {description: "Setup", quantity: 1, unit_price_minor: 30000}
+- id: d-03
+  text: "Kestrel - 3x pallet wrap @ 12.40"
+  expected:
+    customer_name: "Kestrel"
+    lines:
+      - {description: "Pallet wrap", quantity: 3, unit_price_minor: 1240}
+- id: d-04
+  text: "Hi Marta,\n\nCould you invoice Kestrel Logistics for 12 hours of route planning at $85 per hour? Thanks!\n\nBest,\nDan"
+  expected:
+    customer_name: "Kestrel Logistics"
+    lines:
+      - {description: "Route planning", quantity: 12, unit_price_minor: 8500}
+- id: d-05
+  text: "Factura para Valle Verde S.L.: 2,5 horas de consultoría a 60 € la hora."
+  expected:
+    customer_name: "Valle Verde S.L."
+    lines:
+      - {description: "Consultoría", quantity: 2.5, unit_price_minor: 6000}
+- id: d-06
+  text: "Rechnung an Weber & Söhne GmbH: 4 Stunden Beratung zu 95 € pro Stunde."
+  expected:
+    customer_name: "Weber & Söhne GmbH"
+    lines:
+      - {description: "Beratung", quantity: 4, unit_price_minor: 9500}
+- id: d-07
+  text: "Dr. Amelia Ortiz, 0.75 days of coaching at $800 a day."
+  expected:
+    customer_name: "Dr. Amelia Ortiz"
+    lines:
+      - {description: "Coaching", quantity: 0.75, unit_price_minor: 80000}
+- id: d-08
+  text: "Invoice Harbor Lane Studio for 5 kilograms of green coffee at $18.50 per kg."
+  expected:
+    customer_name: "Harbor Lane Studio"
+    lines:
+      - {description: "Green coffee", quantity: 5, unit_price_minor: 1850}
+- id: d-09
+  text: "For Finch & Co: 8 hours of copywriting, £75 per hour."
+  expected:
+    customer_name: "Finch & Co"
+    lines:
+      - {description: "Copywriting", quantity: 8, unit_price_minor: 7500}
+- id: d-10
+  text: "Bill Orchard Row Cafe for 10 hours of bookkeeping, $1,500 in total."
+  expected:
+    customer_name: "Orchard Row Cafe"
+    lines:
+      - {description: "Bookkeeping", quantity: 10, unit_price_minor: 15000}
+- id: d-11
+  text: "Please invoice Cedar Peak Outfitters for 4 tents, 2,000 dollars in total."
+  expected:
+    customer_name: "Cedar Peak Outfitters"
+    lines:
+      - {description: "Tents", quantity: 4, unit_price_minor: 50000}
+- id: d-12
+  text: "Bill Lumen Optics for 40 sensor labels at 15 dollars each."
+  expected:
+    customer_name: "Lumen Optics"
+    lines:
+      - {description: "Sensor labels", quantity: 40, unit_price_minor: 1500}
+- id: d-13
+  text: "Invoice Riverbend Dental: 2 chair covers at $34.99, 1 sterilizer filter at $120, and 6 boxes of gloves at $8.25."
+  expected:
+    customer_name: "Riverbend Dental"
+    lines:
+      - {description: "Chair covers", quantity: 2, unit_price_minor: 3499}
+      - {description: "Sterilizer filter", quantity: 1, unit_price_minor: 12000}
+      - {description: "Gloves", quantity: 6, unit_price_minor: 825}
+- id: d-14
+  text: "Northwind Traders order: 10 notebooks at $3.20, 5 pens at $1.10, 2 staplers at $14.00, and 1 desk lamp at $42.50."
+  expected:
+    customer_name: "Northwind Traders"
+    lines:
+      - {description: "Notebooks", quantity: 10, unit_price_minor: 320}
+      - {description: "Pens", quantity: 5, unit_price_minor: 110}
+      - {description: "Staplers", quantity: 2, unit_price_minor: 1400}
+      - {description: "Desk lamp", quantity: 1, unit_price_minor: 4250}
+- id: d-15
+  text: "Hi team,\n\nPlease bill Pinecone Print Shop for the poster design, $450 fixed fee, and 3 hours of revisions at $60 per hour.\n\nThanks,\nLena"
+  expected:
+    customer_name: "Pinecone Print Shop"
+    lines:
+      - {description: "Poster design", quantity: 1, unit_price_minor: 45000}
+      - {description: "Revisions", quantity: 3, unit_price_minor: 6000}
+- id: d-16
+  text: "Invoice Slate & Stone Masonry: 1.5 days of site survey at $1,250.50 per day."
+  expected:
+    customer_name: "Slate & Stone Masonry"
+    lines:
+      - {description: "Site survey", quantity: 1.5, unit_price_minor: 125050}
+- id: d-17
+  text: "Quill Legal Services, 6 hours of contract review, €300 per hour."
+  expected:
+    customer_name: "Quill Legal Services"
+    lines:
+      - {description: "Contract review", quantity: 6, unit_price_minor: 30000}
+- id: d-18
+  text: "Bill Maple Court Hotel for 14 room cleanings at $22 each and 2 deep carpet treatments at $180 each."
+  expected:
+    customer_name: "Maple Court Hotel"
+    lines:
+      - {description: "Room cleanings", quantity: 14, unit_price_minor: 2200}
+      - {description: "Deep carpet treatments", quantity: 2, unit_price_minor: 18000}
+- id: d-19
+  text: "Invoice Tidewater Marine for 100 meters of rope at 2.75 per meter."
+  expected:
+    customer_name: "Tidewater Marine"
+    lines:
+      - {description: "Rope", quantity: 100, unit_price_minor: 275}
+- id: d-20
+  text: "Bill Copperfield Books: the setup fee, $300, and 1 month of hosting at $49.99."
+  expected:
+    customer_name: "Copperfield Books"
+    lines:
+      - {description: "Setup fee", quantity: 1, unit_price_minor: 30000}
+      - {description: "Hosting", quantity: 1, unit_price_minor: 4999}
+- id: d-21
+  text: "Hello,\n\nWe'd like an invoice for Zephyr Drone Works: 25 flight hours at $120 per hour and one pilot certification course at $950.\n\nRegards,\nPriya Nair"
+  expected:
+    customer_name: "Zephyr Drone Works"
+    lines:
+      - {description: "Flight hours", quantity: 25, unit_price_minor: 12000}
+      - {description: "Pilot certification course", quantity: 1, unit_price_minor: 95000}
+- id: d-22
+  text: "Bill Ms. Tamsin Reyes for 3 tutoring sessions at 65 dollars per session."
+  expected:
+    customer_name: "Ms. Tamsin Reyes"
+    lines:
+      - {description: "Tutoring sessions", quantity: 3, unit_price_minor: 6500}
+- id: d-23
+  text: "Granite Hill Farm: 250 kg of potatoes at $1.20 per kg and 80 kg of onions at $1.75 per kg."
+  expected:
+    customer_name: "Granite Hill Farm"
+    lines:
+      - {description: "Potatoes", quantity: 250, unit_price_minor: 120}
+      - {description: "Onions", quantity: 80, unit_price_minor: 175}
+- id: d-24
+  text: "Invoice Aurora Textiles for 12.5 hours of pattern making at $70 per hour."
+  expected:
+    customer_name: "Aurora Textiles"
+    lines:
+      - {description: "Pattern making", quantity: 12.5, unit_price_minor: 7000}
+- id: d-25
+  text: "Bill Brightwater Spa for one massage chair at $2,400 and 2 towel warmers at $199.99 each."
+  expected:
+    customer_name: "Brightwater Spa"
+    lines:
+      - {description: "Massage chair", quantity: 1, unit_price_minor: 240000}
+      - {description: "Towel warmers", quantity: 2, unit_price_minor: 19999}
+- id: d-26
+  text: "Mossy Oak Timber - 8x oak plank @ 45.00, 4x pine plank @ 19.50"
+  expected:
+    customer_name: "Mossy Oak Timber"
+    lines:
+      - {description: "Oak plank", quantity: 8, unit_price_minor: 4500}
+      - {description: "Pine plank", quantity: 4, unit_price_minor: 1950}
+- id: d-27
+  text: "Please bill Juniper Health Clinic for the annual software license, $3,600, plus 2 days of onboarding at $900 per day."
+  expected:
+    customer_name: "Juniper Health Clinic"
+    lines:
+      - {description: "Annual software license", quantity: 1, unit_price_minor: 360000}
+      - {description: "Onboarding", quantity: 2, unit_price_minor: 90000}
+- id: d-28
+  text: "Invoice Starling Events for 6 hours of DJ time, $720 in total."
+  expected:
+    customer_name: "Starling Events"
+    lines:
+      - {description: "DJ time", quantity: 6, unit_price_minor: 12000}
+- id: d-29
+  text: "Bill Foxglove Florists for 30 bouquets at $24.50 each."
+  expected:
+    customer_name: "Foxglove Florists"
+    lines:
+      - {description: "Bouquets", quantity: 30, unit_price_minor: 2450}
+- id: d-30
+  text: "Hi Sam,\n\nQuick one: invoice Ironbridge Fabrication for 16 hours of welding at $78 an hour and 1 materials kit, $265.40.\n\nCheers,\nJo"
+  expected:
+    customer_name: "Ironbridge Fabrication"
+    lines:
+      - {description: "Welding", quantity: 16, unit_price_minor: 7800}
+      - {description: "Materials kit", quantity: 1, unit_price_minor: 26540}
+- id: d-31
+  text: "Factura para Bodega Los Almendros: 3 jornadas de vendimia a 1.250,50 € cada una."
+  expected:
+    customer_name: "Bodega Los Almendros"
+    lines:
+      - {description: "Jornadas de vendimia", quantity: 3, unit_price_minor: 125050}
+- id: d-32
+  text: "Por favor, factura a Taller Mecánico Rivera: 2 cambios de aceite a 45,90 € y 1 revisión completa a 120 €."
+  expected:
+    customer_name: "Taller Mecánico Rivera"
+    lines:
+      - {description: "Cambios de aceite", quantity: 2, unit_price_minor: 4590}
+      - {description: "Revisión completa", quantity: 1, unit_price_minor: 12000}
+- id: d-33
+  text: "Hola, necesito facturar a Panadería La Espiga 40 kilos de harina a 0,85 € el kilo."
+  expected:
+    customer_name: "Panadería La Espiga"
+    lines:
+      - {description: "Harina", quantity: 40, unit_price_minor: 85}
+- id: d-34
+  text: "Rechnung für Müller Bäckerei GmbH: 12 Brote zu je 3,50 € und 1 Lieferung für 25 €."
+  expected:
+    customer_name: "Müller Bäckerei GmbH"
+    lines:
+      - {description: "Brote", quantity: 12, unit_price_minor: 350}
+      - {description: "Lieferung", quantity: 1, unit_price_minor: 2500}
+- id: d-35
+  text: "Invoice Sunrise Yoga Collective for 2 months of studio rental at $1,800 per month."
+  expected:
+    customer_name: "Sunrise Yoga Collective"
+    lines:
+      - {description: "Studio rental", quantity: 2, unit_price_minor: 180000}
+- id: d-36
+  text: "Bill Delta Ridge Surveyors: 0.5 days of drone mapping at $1,100 per day and 3 printed maps at $15 each."
+  expected:
+    customer_name: "Delta Ridge Surveyors"
+    lines:
+      - {description: "Drone mapping", quantity: 0.5, unit_price_minor: 110000}
+      - {description: "Printed maps", quantity: 3, unit_price_minor: 1500}
+- id: d-37
+  text: "Invoice Wren & Willow Interiors for 7.25 hours of design work at $88 per hour."
+  expected:
+    customer_name: "Wren & Willow Interiors"
+    lines:
+      - {description: "Design work", quantity: 7.25, unit_price_minor: 8800}
+- id: d-38
+  text: "Hi,\n\nPlease create an invoice for Cobalt Bay Diving: 4 tank refills at $9, 2 regulator services at $65, and the boat charter, $480.\n\nThank you,\nIgnacio"
+  expected:
+    customer_name: "Cobalt Bay Diving"
+    lines:
+      - {description: "Tank refills", quantity: 4, unit_price_minor: 900}
+      - {description: "Regulator services", quantity: 2, unit_price_minor: 6500}
+      - {description: "Boat charter", quantity: 1, unit_price_minor: 48000}
+- id: d-39
+  text: "Bill Alder Creek School for 120 workbooks at 6.75 each."
+  expected:
+    customer_name: "Alder Creek School"
+    lines:
+      - {description: "Workbooks", quantity: 120, unit_price_minor: 675}
+- id: d-40
+  text: "Invoice Thistle Down Alpacas for 3 hours of shearing at $55 per hour and 12 kg of fleece at $30 per kg."
+  expected:
+    customer_name: "Thistle Down Alpacas"
+    lines:
+      - {description: "Shearing", quantity: 3, unit_price_minor: 5500}
+      - {description: "Fleece", quantity: 12, unit_price_minor: 3000}

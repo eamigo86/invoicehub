@@ -163,3 +163,11 @@ def test_report_omits_the_imperfect_cases_line_when_all_score_one() -> None:
     out = EvalReport("m", [suite]).render()
     assert "Cases below" not in out
     assert "| Invoice drafts | 1 | 100.0% | 90% | pass |" in out
+
+
+def test_repository_draft_suite_is_well_formed() -> None:
+    """The shipped invoice draft file loads, holds 40 cases and has unique ids."""
+    path = Path(__file__).resolve().parents[1] / "evals" / "draft_invoice.yaml"
+    cases = load_eval_cases(path, DraftCase)
+    assert len(cases) == 40
+    assert len({c.id for c in cases}) == 40
