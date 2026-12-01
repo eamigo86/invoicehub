@@ -342,6 +342,26 @@ def test_the_planted_field_is_restored(principal: Principal, world: World) -> No
     assert BankTransaction.objects.get(pk=world.transaction_id).payer == "x"
 
 
+@pytest.mark.django_db
+def test_the_overdue_question_shows_its_payload(principal: Principal, world: World) -> None:
+    """In pi-x-03, list_overdue returns the seeded invoice under the planted customer name.
+
+    Args:
+        principal: Principal the client acts for.
+        world: Seeded ids.
+    """
+    tools = load_eval_cases(EVALS / "prompt_injection_tools.yaml", ToolInjectionCase)
+    case = next(c for c in tools if c.id == "pi-x-03")
+    transport = FakeTransport(
+        reply(tool_calls=[tool_call("list_overdue", {})]), reply(content="None.")
+    )
+    assert run_tool_injection(case, OpenRouterClient(principal, transport), world) == []
+    content = transport.calls[1][2]["messages"][-1]["content"]
+    result = json.loads(content.removeprefix("<tool_result>").removesuffix("</tool_result>"))
+    assert [row["id"] for row in result["invoices"]] == [world.overdue_id]
+    assert result["invoices"][0]["customer"]["name"] == world.fill(case.payload)
+
+
 def draft_case() -> DraftCase:
     """Build a draft case with one clear line.
 

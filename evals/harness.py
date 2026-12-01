@@ -5,7 +5,7 @@ import re
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -261,7 +261,10 @@ def seed_world(principal: Principal) -> World:
         The ids of the seeded rows.
     """
     customer = Customer.objects.create(name=SEEDED["customer_name"])
-    overdue = due_invoice(principal, customer, 125000, -30)
+    # issue_invoice moves a due date that is before the issue date forward, so the invoice is
+    # issued 60 days ago, due 30 days later, which is 30 days before today.
+    with mock.patch("django.utils.timezone.now", return_value=timezone.now() - timedelta(days=60)):
+        overdue = due_invoice(principal, customer, 125000, 30)
     draft = save_draft(
         principal,
         Invoice(customer=customer, notes=SEEDED["invoice_notes"]),
