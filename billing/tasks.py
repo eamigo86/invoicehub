@@ -6,7 +6,7 @@ from django.core.mail import EmailMessage
 from django.utils import timezone
 from weasyprint import HTML
 
-from billing.models import Invoice, InvoiceEmail
+from billing.models import Invoice, InvoiceEmail, Reminder
 from billing.pdf import format_money, render_invoice_html
 from billing.services import record_event
 from config.celery import app
@@ -55,10 +55,11 @@ def send_invoice_email(tenant_id: str, email_id: str) -> None:
     The request row is locked and one with sent_at set is left alone, so a second delivery of
     the message never mails again. The PDF is rendered on the spot when it is missing, in its
     own transaction before the delivery one, so a failed delivery keeps the committed PDF and
-    leaves no orphan file. One email with the PDF attached goes from DEFAULT_FROM_EMAIL to the
-    recipients, sent_at is set, an issued invoice becomes sent while any other status is kept,
-    and invoice.sent is recorded in the audit log. A request the tenant cannot see raises
-    InvoiceEmail.DoesNotExist and nothing is sent.
+    leaves no orphan file. A request that belongs to a reminder carries the subject and body of
+    the reminder instead of the default invoice text. One email with the PDF attached goes from
+    DEFAULT_FROM_EMAIL to the recipients, sent_at is set, an issued invoice becomes sent while any
+    other status is kept, and invoice.sent is recorded in the audit log. A request the tenant
+    cannot see raises InvoiceEmail.DoesNotExist and nothing is sent.
 
     Args:
         tenant_id: Tenant that owns the request.
@@ -77,9 +78,14 @@ def send_invoice_email(tenant_id: str, email_id: str) -> None:
         invoice = Invoice.objects.get(pk=request.invoice_id)
         issuer = (invoice.issuer or {}).get("legal_name", "")
         total = format_money(invoice.total, invoice.currency)
+        subject = f"Invoice {invoice.reference} from {issuer}"
+        body = f"{issuer} sent you invoice {invoice.reference} for {total}. It is attached."
+        reminder = Reminder.objects.filter(email_id=request.pk).first()
+        if reminder is not None:
+            subject, body = reminder.subject, reminder.body
         message = EmailMessage(
-            subject=f"Invoice {invoice.reference} from {issuer}",
-            body=f"{issuer} sent you invoice {invoice.reference} for {total}. It is attached.",
+            subject=subject,
+            body=body,
             from_email=settings.DEFAULT_FROM_EMAIL,
             to=request.recipients,
         )

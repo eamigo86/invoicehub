@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -58,6 +59,7 @@ from billing.services import (
     save_series,
     save_tax_rate,
     send_invoice,
+    send_reminder,
     update_issuer,
 )
 from core.models import Currency
@@ -1434,3 +1436,34 @@ def test_a_principal_of_a_cannot_draft_a_reminder_while_b_is_current(
         with pytest.raises(PermissionDenied):
             list_reminders(owner_of(a))
         assert not Reminder.objects.exists()
+
+
+def test_b_cannot_send_a_reminder_of_a(
+    tenants: tuple[Tenant, Tenant], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under B, A's reminder is not stored, so nothing is sent, stored or enqueued in either.
+
+    Args:
+        tenants: Tenants A and B.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    a, b = tenants
+    complete_issuer(a, b)
+    delay = MagicMock()
+    monkeypatch.setattr("billing.tasks.send_invoice_email.delay", delay)
+    with tenant_context(a.pk):
+        a_invoice = overdue_invoice_of(a, monkeypatch)
+        a_reminder = save_reminder(
+            owner_of(a),
+            Reminder(invoice=a_invoice, tone="friendly", subject="Due", body="Please pay."),
+        )
+    with tenant_context(b.pk):
+        with pytest.raises(Reminder.DoesNotExist):
+            send_reminder(owner_of(b), a_reminder, ["x@b.example"])
+        assert not InvoiceEmail.objects.exists()
+        assert not AuditEvent.objects.filter(action__endswith="send_requested").exists()
+    with tenant_context(a.pk):
+        assert Reminder.objects.get().email_id is None
+        assert not InvoiceEmail.objects.exists()
+        assert not AuditEvent.objects.filter(action__endswith="send_requested").exists()
+    delay.assert_not_called()

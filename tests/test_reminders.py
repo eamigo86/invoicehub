@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 import pytest
+from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -14,13 +15,32 @@ from billing.services import (
     InvalidTransition,
     list_reminders,
     save_reminder,
+    send_invoice,
+    send_reminder,
 )
+from billing.tasks import send_invoice_email
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.test_payments import pay
 from tests.test_reconciliation_apply import due_invoice
 
 pytestmark = pytest.mark.django_db
+
+EMAILS = ["ap@bolt.example", "boss@bolt.example"]
+
+
+@pytest.fixture
+def customer(tenant: Tenant) -> Customer:
+    """Create a customer with two emails in the active tenant.
+
+    Args:
+        tenant: Active tenant.
+
+    Returns:
+        The customer.
+    """
+    created: Customer = Customer.objects.create(name="Bolt", emails=EMAILS)
+    return created
 
 
 @pytest.fixture
@@ -277,3 +297,175 @@ def test_two_reminders_cannot_share_one_email_but_drafts_coexist(
     email = attach_email(first)
     with pytest.raises(IntegrityError), transaction.atomic():
         Reminder.objects.filter(pk=second.pk).update(email=email)
+
+
+def test_sending_stores_one_request_linked_to_the_reminder(
+    overdue: Invoice, writer: Principal
+) -> None:
+    """The request has the reminder key and the snapshot emails, and the audit names the user.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    email = send_reminder(writer, reminder)
+    stored = InvoiceEmail.objects.get()
+    assert stored.pk == email.pk
+    assert (stored.invoice_id, stored.idempotency_key) == (overdue.pk, f"reminder-{reminder.pk}")
+    assert (stored.recipients, stored.sent_at) == (EMAILS, None)
+    assert Reminder.objects.get(pk=reminder.pk).email_id == email.pk
+    event = AuditEvent.objects.get(action="reminder.send_requested")
+    assert (event.actor_kind, event.actor_user_id) == ("user", writer.user_id)
+    assert (event.entity, event.entity_id) == ("reminder", reminder.pk)
+    assert event.after == {
+        "email_id": str(email.pk),
+        "recipients": EMAILS,
+        "subject": "Payment due",
+    }
+
+
+def test_given_recipients_are_used(overdue: Invoice, writer: Principal) -> None:
+    """Given recipients replace the customer emails.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    assert send_reminder(writer, reminder, ["x@y.example"]).recipients == ["x@y.example"]
+
+
+def test_a_second_send_returns_the_same_request_and_records_nothing(
+    overdue: Invoice, writer: Principal
+) -> None:
+    """A double click sends once: no new request and no new audit event.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    first = send_reminder(writer, reminder)
+    second = send_reminder(writer, Reminder.objects.get(pk=reminder.pk), ["other@y.example"])
+    assert second.pk == first.pk
+    assert InvoiceEmail.objects.count() == 1
+    assert AuditEvent.objects.filter(action="reminder.send_requested").count() == 1
+    assert AuditEvent.objects.filter(action="invoice.send_requested").count() == 1
+
+
+def test_a_reminder_of_an_invoice_paid_meanwhile_is_refused(
+    overdue: Invoice, writer: Principal
+) -> None:
+    """Once the invoice is paid the reminder cannot go out and nothing is stored.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    pay(writer, [(overdue, 1000)])
+    with pytest.raises(InvalidTransition):
+        send_reminder(writer, reminder)
+    assert not InvoiceEmail.objects.exists()
+    assert Reminder.objects.get(pk=reminder.pk).email_id is None
+    assert not AuditEvent.objects.filter(action="reminder.send_requested").exists()
+
+
+def test_a_reminder_that_is_not_stored_is_refused(overdue: Invoice, writer: Principal) -> None:
+    """An unsaved reminder cannot be sent.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    with pytest.raises(Reminder.DoesNotExist):
+        send_reminder(writer, new_reminder(overdue))
+    assert not InvoiceEmail.objects.exists()
+
+
+def test_a_viewer_cannot_send_a_reminder(
+    overdue: Invoice, writer: Principal, reader: Principal
+) -> None:
+    """A principal without invoices:write is refused and nothing is stored.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+        reader: Principal that may only read.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    with pytest.raises(PermissionDenied):
+        send_reminder(reader, reminder)
+    assert not InvoiceEmail.objects.exists()
+
+
+def test_a_send_that_fails_validation_stores_nothing(overdue: Invoice, writer: Principal) -> None:
+    """Errors of the invoice send, such as a bad address, propagate and leave the draft intact.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    with pytest.raises(ValidationError):
+        send_reminder(writer, reminder, [])
+    assert not InvoiceEmail.objects.exists()
+    assert Reminder.objects.get(pk=reminder.pk).email_id is None
+
+
+def test_the_task_mails_the_reminder_text_with_the_pdf(overdue: Invoice, writer: Principal) -> None:
+    """The delivered mail has the reminder subject and body and the invoice PDF attached.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    email = send_reminder(writer, reminder)
+    send_invoice_email(str(writer.tenant_id), str(email.pk))
+    assert len(mail.outbox) == 1
+    message = mail.outbox[0]
+    assert message.to == EMAILS
+    assert (message.subject, message.body) == ("Payment due", "Please pay.")
+    (name, content, mimetype) = message.attachments[0]
+    assert name == f"{overdue.reference}.pdf"
+    assert isinstance(content, bytes) and content.startswith(b"%PDF")
+    assert mimetype == "application/pdf"
+    assert Invoice.objects.get(pk=overdue.pk).status == Invoice.Status.SENT
+    assert InvoiceEmail.objects.get().sent_at is not None
+    assert AuditEvent.objects.filter(action="invoice.sent").count() == 1
+
+
+def test_an_invoice_email_that_is_not_a_reminder_keeps_the_default_text(
+    overdue: Invoice, writer: Principal
+) -> None:
+    """A plain invoice send, even with a draft reminder around, uses the default subject.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    save_reminder(writer, new_reminder(overdue))
+    email = send_invoice(writer, overdue, "plain")
+    send_invoice_email(str(writer.tenant_id), str(email.pk))
+    message = mail.outbox[0]
+    assert overdue.reference in message.subject and message.subject != "Payment due"
+    assert "Please pay." not in message.body
+
+
+def test_a_sent_reminder_cannot_be_edited_after_sending(
+    overdue: Invoice, writer: Principal
+) -> None:
+    """The edit guard of save_reminder holds once send_reminder linked the request.
+
+    Args:
+        overdue: Overdue invoice.
+        writer: Principal allowed to write.
+    """
+    reminder = save_reminder(writer, new_reminder(overdue))
+    send_reminder(writer, reminder)
+    sent = Reminder.objects.get(pk=reminder.pk)
+    sent.subject = "Late edit"
+    with pytest.raises(InvalidTransition):
+        save_reminder(writer, sent)
