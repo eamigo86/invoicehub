@@ -34,6 +34,7 @@ from billing.models import (
     PaymentAllocation,
     Product,
     ProductTaxRate,
+    Reminder,
     TaxRate,
 )
 from core.models import Currency
@@ -170,6 +171,21 @@ def make_invoice_email() -> TenantModel:
         recipients=["ap@example.com"],
     )
     return email
+
+
+def make_reminder() -> TenantModel:
+    """Create one draft reminder on a new invoice for the active tenant.
+
+    Returns:
+        The saved reminder.
+    """
+    reminder: TenantModel = Reminder.objects.create(
+        invoice=make_invoice(),
+        tone=Reminder.Tone.FRIENDLY,
+        subject=f"subject-{uuid.uuid4().hex[:8]}",
+        body="Please pay.",
+    )
+    return reminder
 
 
 def make_invoice_series() -> TenantModel:
@@ -332,6 +348,7 @@ FACTORIES: dict[type[TenantModel], Callable[[], TenantModel]] = {
     LLMCall: make_llm_call,
     Invoice: make_invoice,
     InvoiceEmail: make_invoice_email,
+    Reminder: make_reminder,
     InvoiceLine: make_invoice_line,
     InvoiceLineTax: make_invoice_line_tax,
     InvoiceSeries: make_invoice_series,
@@ -423,6 +440,8 @@ def clone_values(model: type[TenantModel]) -> dict[str, Any]:
         return {"invoice_id": make_invoice().pk}
     if model is LLMCall:
         return {"model": f"clone-{uuid.uuid4().hex}"}
+    if model is Reminder:
+        return {"subject": f"clone-{uuid.uuid4().hex}"}
     if model is Invoice:
         return {"notes": f"clone-{uuid.uuid4().hex}"}
     return {ADMIN_MARKER_FIELDS.get(model, "name"): f"clone-{uuid.uuid4().hex}"}
@@ -665,6 +684,8 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
         "billing.services.list_products",
         "billing.services.list_payments",
         "billing.services.list_invoice_emails",
+        "billing.services.list_reminders",
+        "billing.services.save_reminder",
         "billing.services.list_tax_rates",
         "billing.services.list_series",
         "billing.services.get_issuer",

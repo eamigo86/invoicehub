@@ -21,6 +21,7 @@ from billing.models import (
     PaymentAllocation,
     Product,
     ProductTaxRate,
+    Reminder,
     TaxRate,
 )
 from billing.services import (
@@ -43,6 +44,7 @@ from billing.services import (
     list_overdue_invoices,
     list_payments,
     list_products,
+    list_reminders,
     list_series,
     list_tax_rates,
     payment_behavior,
@@ -52,6 +54,7 @@ from billing.services import (
     save_customer,
     save_draft,
     save_product,
+    save_reminder,
     save_series,
     save_tax_rate,
     send_invoice,
@@ -1354,3 +1357,80 @@ def test_a_principal_of_a_cannot_preview_totals_while_b_is_current(
     a, b = tenants
     with tenant_context(b.pk), pytest.raises(PermissionDenied):
         draft_totals(owner_of(a), [])
+
+
+def overdue_invoice_of(tenant: Tenant, monkeypatch: pytest.MonkeyPatch) -> Invoice:
+    """Issue an invoice of a tenant that is overdue on the service clock.
+
+    Args:
+        tenant: Tenant that owns the invoice, already active.
+        monkeypatch: Pytest monkeypatch fixture, which moves the service clock ahead.
+
+    Returns:
+        The overdue invoice.
+    """
+    from tests.test_reconciliation_apply import due_invoice
+
+    customer = Customer.objects.create(name=f"{tenant.name} client")
+    invoice = due_invoice(owner_of(tenant), customer, 1000, 3)
+    ahead = timezone.now() + timedelta(days=10)
+    monkeypatch.setattr("billing.services.timezone.now", lambda: ahead)
+    return invoice
+
+
+def test_b_cannot_list_draft_or_edit_the_reminders_of_a(
+    tenants: tuple[Tenant, Tenant], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under B, A's reminders are invisible, A's invoice gets no draft and A's draft is not edited.
+
+    Args:
+        tenants: Tenants A and B.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    a, b = tenants
+    complete_issuer(a, b)
+    with tenant_context(a.pk):
+        a_invoice = overdue_invoice_of(a, monkeypatch)
+        a_reminder = save_reminder(
+            owner_of(a),
+            Reminder(invoice=a_invoice, tone="friendly", subject="Due", body="Please pay."),
+        )
+    with tenant_context(b.pk):
+        assert not list_reminders(owner_of(b)).exists()
+        with pytest.raises(ValidationError):
+            save_reminder(
+                owner_of(b),
+                Reminder(invoice=a_invoice, tone="friendly", subject="Due", body="Hi"),
+            )
+        stolen = Reminder(
+            id=a_reminder.pk, invoice=a_invoice, tone="urgent", subject="Hijack", body="No"
+        )
+        with pytest.raises(ValidationError):
+            save_reminder(owner_of(b), stolen)
+        assert not Reminder.objects.exists()
+        assert not AuditEvent.objects.filter(action__startswith="reminder.").exists()
+    with tenant_context(a.pk):
+        assert list(list_reminders(owner_of(a))) == [a_reminder]
+        assert Reminder.objects.get().subject == "Due"
+        assert AuditEvent.objects.filter(action__startswith="reminder.").count() == 1
+
+
+def test_a_principal_of_a_cannot_draft_a_reminder_while_b_is_current(
+    tenants: tuple[Tenant, Tenant], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A principal of A is refused under B and B's overdue invoice gets no reminder.
+
+    Args:
+        tenants: Tenants A and B.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    a, b = tenants
+    complete_issuer(a, b)
+    with tenant_context(b.pk):
+        invoice = overdue_invoice_of(b, monkeypatch)
+        reminder = Reminder(invoice=invoice, tone="friendly", subject="Due", body="Hi")
+        with pytest.raises(PermissionDenied):
+            save_reminder(owner_of(a), reminder)
+        with pytest.raises(PermissionDenied):
+            list_reminders(owner_of(a))
+        assert not Reminder.objects.exists()

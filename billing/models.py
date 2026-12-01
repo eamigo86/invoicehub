@@ -359,6 +359,62 @@ class InvoiceEmail(TenantModel):
         return f"email of invoice {self.invoice_id} (key {self.idempotency_key})"
 
 
+class Reminder(TenantModel):
+    """A payment reminder for one overdue invoice, a draft until it is sent.
+
+    The email is empty while the reminder is a draft and points to the delivery request once
+    it was sent, after which the reminder no longer changes.
+
+    Attributes:
+        id: Identifier, a UUID so that the audit log can point to the reminder.
+        invoice: Overdue invoice the reminder chases, protected against deletion.
+        tone: How firm the message is.
+        subject: Subject line of the email.
+        body: Text of the email.
+        email: Delivery request of the reminder, empty while it is a draft.
+        created_at: When the draft was stored.
+    """
+
+    class Tone(models.TextChoices):
+        """How firm a reminder is."""
+
+        FRIENDLY = "friendly", "Friendly"
+        FIRM = "firm", "Firm"
+        URGENT = "urgent", "Urgent"
+
+    id = models.UUIDField(
+        primary_key=True, default=uuid.uuid4, db_default=RandomUUID(), editable=False
+    )
+    invoice = models.ForeignKey(Invoice, on_delete=models.PROTECT, related_name="reminders")
+    tone = models.CharField(max_length=10, choices=Tone)
+    subject = models.CharField(max_length=200)
+    body = models.TextField()
+    email = models.ForeignKey(
+        InvoiceEmail,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reminders",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        """Model options."""
+
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "email"], name="reminder_tenant_email_uniq")
+        ]
+
+    def __str__(self) -> str:
+        """Describe the reminder by invoice and tone.
+
+        Returns:
+            A label such as friendly reminder of invoice 1c2d.
+        """
+        return f"{self.tone} reminder of invoice {self.invoice_id}"
+
+
 class InvoiceSeries(TenantModel):
     """The gap-free numbering counter of one kind of document within a tenant.
 
