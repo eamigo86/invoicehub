@@ -571,6 +571,7 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:invoice_send",
         "web:invoice_credit_note",
         "web:invoice_payment",
+        "web:ai_draft",
         "web:bank_accounts",
         "web:bank_account_new",
         "web:bank_account_edit",

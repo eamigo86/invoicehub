@@ -1,5 +1,6 @@
 """The dashboard never shows a member the numbers or the name of a tenant that is not active."""
 
+import json
 from decimal import Decimal
 from typing import Any
 
@@ -8,6 +9,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 
 from accounts.models import User
+from assistant.llm import OpenRouterClient
+from assistant.models import LLMCall
 from billing.models import (
     Customer,
     Invoice,
@@ -30,6 +33,7 @@ from tenancy.context import tenant_context
 from tenancy.models import ApiToken, Membership, Tenant, TenantModel
 from tenancy.permissions import TOKEN_SCOPES, Permission, Principal
 from tenancy.tokens import issue_token
+from tests.test_assistant_llm import FakeTransport, usage_reply
 from tests.test_payments import issued_invoice
 from tests.test_reconciliation_apply import propose
 from tests.test_reconciliation_engine import make_tx
@@ -2754,3 +2758,96 @@ def test_an_api_token_does_not_open_the_token_pages(world: World, tokens: Tokens
         assert response.status_code == 302, url
         assert response.headers["Location"].startswith("/accounts/login/"), url
     assert tokens.snapshot() == before
+
+
+AI_DRAFT = "/ai/draft/"
+
+
+@pytest.fixture
+def model(world: World, monkeypatch: pytest.MonkeyPatch, settings: Any) -> FakeTransport:
+    """Put a fake model behind the AI draft page and give it a key.
+
+    Args:
+        world: Two-tenant world.
+        monkeypatch: Pytest monkeypatch fixture.
+        settings: Pytest-django settings fixture.
+
+    Returns:
+        The transport; it answers with a draft for the customer Secret Client.
+    """
+    settings.OPENROUTER_API_KEY = "test-key-not-real"
+    draft = {
+        "customer_name": "Secret Client",
+        "lines": [{"description": "Work", "quantity": "1", "unit_price_minor": 1000}],
+    }
+    transport = FakeTransport(usage_reply(json.dumps(draft), cost="0.000123"))
+    monkeypatch.setattr(
+        "web.ai.OpenRouterClient", lambda principal: OpenRouterClient(principal, transport)
+    )
+    return transport
+
+
+def test_the_ai_review_never_matches_a_customer_of_b(world: World, model: FakeTransport) -> None:
+    """B has a customer named exactly as drafted, and A's review offers no match for it.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    with tenant_context(world.b.pk):
+        Customer.objects.create(name="Secret Client")
+    response = world.client.post(AI_DRAFT, {"text": "Bill Secret Client"})
+    assert response.status_code == 200
+    assert "No customer matched" in response.content.decode()
+
+
+def test_the_ai_call_is_recorded_for_a_only(world: World, model: FakeTransport) -> None:
+    """The usage row of the draft belongs to the active tenant.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    world.client.post(AI_DRAFT, {"text": "Bill Secret Client"})
+    with tenant_context(world.a.pk):
+        assert LLMCall.objects.count() == 1
+    with tenant_context(world.b.pk):
+        assert LLMCall.objects.count() == 0
+
+
+def test_a_tampered_session_tenant_reaches_no_ai_page(world: World, model: FakeTransport) -> None:
+    """With B in the session, the page sends ann to the picker and nothing is sent.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    for response in (world.client.get(AI_DRAFT), world.client.post(AI_DRAFT, {"text": "Bill"})):
+        assert response.status_code == 302
+        assert response.headers["Location"].startswith("/tenants/?next=")
+    assert model.calls == []
+    with tenant_context(world.b.pk):
+        assert LLMCall.objects.count() == 0
+
+
+def test_an_api_token_does_not_open_the_ai_page(world: World, model: FakeTransport) -> None:
+    """A token of B sent to the AI route is not a session.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_WRITE])
+    headers = {"Authorization": f"Bearer {raw}"}
+    for response in (
+        Client().get(AI_DRAFT, headers=headers),
+        Client().post(AI_DRAFT, {"text": "Bill"}, headers=headers),
+    ):
+        assert response.status_code == 302
+        assert response.headers["Location"].startswith("/accounts/login/")
+    assert model.calls == []
