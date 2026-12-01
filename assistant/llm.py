@@ -15,6 +15,7 @@ from typing import Any, Protocol, TypeVar
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
 from pydantic import BaseModel
 from pydantic import ValidationError as SchemaError
 
@@ -142,6 +143,9 @@ class OpenRouterClient:
     def _chat(self, payload: dict[str, Any]) -> tuple[Message, LLMCall]:
         """Send one chat completion request and record its usage.
 
+        The usage is saved in a durable atomic block, so Django raises RuntimeError when the
+        caller already holds a transaction.
+
         Args:
             payload: Body of the request.
 
@@ -194,19 +198,23 @@ class OpenRouterClient:
         micros = (Decimal(str(usage.get("cost") or 0)) * 1_000_000).quantize(
             Decimal(1), rounding=ROUND_HALF_UP
         )
-        call: LLMCall = LLMCall.objects.create(
-            tenant_id=self._principal.tenant_id,
-            model=response.get("model") or payload["model"],
-            prompt_tokens=usage.get("prompt_tokens") or 0,
-            completion_tokens=usage.get("completion_tokens") or 0,
-            cost_micros=int(micros),
-            latency_ms=latency_ms,
-            outcome=outcome,
-        )
+        # Durable: the row commits on its own, so a rollback of the caller never loses spend.
+        with transaction.atomic(durable=True):
+            call: LLMCall = LLMCall.objects.create(
+                tenant_id=self._principal.tenant_id,
+                model=response.get("model") or payload["model"],
+                prompt_tokens=usage.get("prompt_tokens") or 0,
+                completion_tokens=usage.get("completion_tokens") or 0,
+                cost_micros=int(micros),
+                latency_ms=latency_ms,
+                outcome=outcome,
+            )
         return call
 
     def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
         """Return a response parsed and validated into the schema.
+
+        Like every model call, this raises RuntimeError when the caller holds a transaction.
 
         Args:
             messages: Chat messages in OpenAI format.
@@ -246,7 +254,8 @@ class OpenRouterClient:
                 return schema.model_validate_json(content or "")
             except SchemaError as exc:
                 record.outcome = LLMCall.Outcome.INVALID
-                record.save(update_fields=["outcome"])
+                with transaction.atomic(durable=True):
+                    record.save(update_fields=["outcome"])
                 problems = describe_validation_error(exc)
                 payload["messages"] = [
                     *payload["messages"],
