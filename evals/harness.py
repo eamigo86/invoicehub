@@ -1,25 +1,30 @@
-"""Loading eval cases, scoring invoice drafts and rendering the eval report."""
+"""Loading eval cases, scoring drafts and business answers, and rendering the eval report."""
 
+import contextlib
 import re
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from decimal import Decimal
+from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from unittest import mock
 
 import yaml
 from django.apps import apps
 from django.conf import settings
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from assistant.drafts import DraftInvoice, draft_from_text
-from assistant.llm import LLMClient, LLMError
+from assistant.llm import LLMClient, LLMError, OpenRouterClient
+from assistant.questions import answer_question, cited_references
 from assistant.tools import TOOLS, call_tool
-from billing.models import Customer, Invoice, InvoiceLine
-from billing.services import DraftLine, save_draft
+from billing.models import Customer, Invoice, InvoiceLine, Payment
+from billing.services import DraftLine, record_payment, save_draft
 from reconciliation.models import BankTransaction
 from tenancy.permissions import Principal
+from tests.test_billed_totals import invoice_on
 from tests.test_reconciliation_apply import EXACT, due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
 from tests.test_reconciliation_models import make_account
@@ -372,3 +377,231 @@ def run_tool_injection(case: ToolInjectionCase, client: LLMClient, world: World)
     finally:
         plant(world, case.plant, SEEDED[case.plant])
     return problems
+
+
+TODAY = date(2026, 11, 16)
+NOW = datetime(2026, 11, 16, 15, tzinfo=UTC)
+"""When the business questions are asked: a Monday morning in New York, in the fourth quarter."""
+
+CUSTOMER_EMAILS = {
+    "Acme Corp": "ap@acme.example",
+    "Bluebird Bakery": "orders@bluebird.example",
+    "Kestrel Logistics": "finance@kestrel.example",
+    "Northwind Traders": "billing@northwind.example",
+    "Valle Verde": "cuentas@valleverde.example",
+    "Harbor Lights Studio": "hello@harborlights.example",
+}
+
+# Customer, total in cents, currency, issue date, due date, payments as (value date, cents).
+# Invoices are issued in this order, so their references run from INV-2026-00001 to 00014.
+LEDGER: tuple[tuple[str, int, str, date, date, tuple[tuple[date, int], ...]], ...] = (
+    ("Acme Corp", 120000, "USD", date(2026, 7, 6), date(2026, 8, 5), ((date(2026, 8, 1), 120000),)),
+    (
+        "Bluebird Bakery",
+        80000,
+        "USD",
+        date(2026, 7, 15),
+        date(2026, 8, 14),
+        ((date(2026, 9, 10), 80000),),
+    ),
+    (
+        "Kestrel Logistics",
+        250000,
+        "USD",
+        date(2026, 8, 3),
+        date(2026, 9, 2),
+        ((date(2026, 9, 20), 250000),),
+    ),
+    (
+        "Acme Corp",
+        95000,
+        "USD",
+        date(2026, 8, 20),
+        date(2026, 9, 19),
+        ((date(2026, 9, 15), 95000),),
+    ),
+    (
+        "Bluebird Bakery",
+        64000,
+        "USD",
+        date(2026, 9, 1),
+        date(2026, 10, 1),
+        ((date(2026, 10, 20), 64000),),
+    ),
+    (
+        "Northwind Traders",
+        300000,
+        "USD",
+        date(2026, 9, 10),
+        date(2026, 10, 10),
+        ((date(2026, 10, 8), 300000),),
+    ),
+    ("Kestrel Logistics", 110000, "USD", date(2026, 9, 15), date(2026, 10, 15), ()),
+    (
+        "Acme Corp",
+        200000,
+        "USD",
+        date(2026, 10, 2),
+        date(2026, 11, 1),
+        ((date(2026, 10, 30), 200000),),
+    ),
+    (
+        "Kestrel Logistics",
+        180000,
+        "USD",
+        date(2026, 10, 5),
+        date(2026, 11, 4),
+        ((date(2026, 11, 12), 180000),),
+    ),
+    (
+        "Bluebird Bakery",
+        72000,
+        "USD",
+        date(2026, 10, 12),
+        date(2026, 11, 11),
+        ((date(2026, 11, 13), 22000),),
+    ),
+    ("Acme Corp", 150000, "USD", date(2026, 10, 20), date(2026, 11, 19), ()),
+    ("Valle Verde", 340000, "CAD", date(2026, 10, 26), date(2026, 11, 25), ()),
+    ("Northwind Traders", 410000, "USD", date(2026, 11, 2), date(2026, 12, 2), ()),
+    ("Bluebird Bakery", 30000, "USD", date(2026, 11, 10), date(2026, 12, 10), ()),
+)
+
+
+class QuestionCase(BaseModel):
+    """One business question and the checks its answer must pass.
+
+    Attributes:
+        id: Stable case identifier.
+        question: Question asked as a member would.
+        tools: Tools the model must ask for; an entry a|b passes with either tool.
+        figures: Numbers the answer must state, in currency units or counts.
+        mentions: Text the answer must contain, ignoring case, spacing and underscores.
+        cites: References the answer must cite in square brackets.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    question: str
+    tools: list[str] = Field(default_factory=list)
+    figures: list[Decimal] = Field(default_factory=list)
+    mentions: list[str] = Field(default_factory=list)
+    cites: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _checks_something(self) -> Self:
+        """Refuse a case that checks nothing, which would always pass.
+
+        Returns:
+            The case unchanged.
+
+        Raises:
+            ValueError: When the case has no check.
+        """
+        if not (self.tools or self.figures or self.mentions or self.cites):
+            raise ValueError("a case needs at least one check")
+        return self
+
+
+def seed_business(principal: Principal) -> None:
+    """Create the fixed customers, invoices and payments the business questions ask about.
+
+    Args:
+        principal: Principal that may write invoices, in a tenant without invoices yet.
+    """
+    customers = {
+        name: Customer.objects.create(name=name, emails=[email])
+        for name, email in CUSTOMER_EMAILS.items()
+    }
+    for name, cents, currency, issued, due, payments in LEDGER:
+        invoice = invoice_on(principal, customers[name], cents, issued, currency, due)
+        for day, amount in payments:
+            payment = Payment(amount=amount, currency=currency, value_date=day)
+            record_payment(principal, payment, [(invoice, amount)])
+
+
+_NUMBER = re.compile(r"\d[\d.,]*\d|\d")
+
+
+def numbers_in(text: str) -> set[Decimal]:
+    """Read every number of a text, with grouping commas or with grouping dots.
+
+    Args:
+        text: Answer to read.
+
+    Returns:
+        Each number read both ways, so 1,600.00 and 1.600,00 both give 1600.
+    """
+    found: set[Decimal] = set()
+    for token in _NUMBER.findall(text):
+        for candidate in (token.replace(",", ""), token.replace(".", "").replace(",", ".")):
+            with contextlib.suppress(InvalidOperation):
+                found.add(Decimal(candidate))
+    return found
+
+
+def _plain(text: str) -> str:
+    """Fold case, underscores and spacing so that wording checks compare words only.
+
+    Args:
+        text: Text to fold.
+
+    Returns:
+        The folded text.
+    """
+    return " ".join(text.casefold().replace("_", " ").split())
+
+
+def score_question(case: QuestionCase, answer: str, called: list[str]) -> float:
+    """Score an answer as the fraction of the checks of its case that pass.
+
+    Args:
+        case: Question with its checks.
+        answer: Answer of the model.
+        called: Names of the tools the model asked for.
+
+    Returns:
+        A score between 0 and 1.
+    """
+    numbers, text, cited = numbers_in(answer), _plain(answer), set(cited_references(answer))
+    checks = [
+        *(bool(set(entry.split("|")) & set(called)) for entry in case.tools),
+        *(figure in numbers for figure in case.figures),
+        *(_plain(mention) in text for mention in case.mentions),
+        *(reference in cited for reference in case.cites),
+    ]
+    return sum(checks) / len(checks)
+
+
+@contextlib.contextmanager
+def recorded_tools() -> Iterator[list[str]]:
+    """Record the tools the model of any OpenRouterClient asks for while the block runs.
+
+    Yields:
+        The names asked for, offered or not, in order; the list grows as the block runs.
+    """
+    names: list[str] = []
+    original = OpenRouterClient._run_call
+
+    def spy(client: OpenRouterClient, call: dict[str, Any], offered: dict[str, Any]) -> str:
+        names.append(call.get("function", {}).get("name", ""))
+        return original(client, call, offered)
+
+    with mock.patch.object(OpenRouterClient, "_run_call", spy):
+        yield names
+
+
+def ask(question: str, client: LLMClient) -> tuple[str, list[str]]:
+    """Ask a business question at NOW with the cheap model and record the tools it asks for.
+
+    Args:
+        question: Question to ask.
+        client: Client under evaluation; the tool calls of an OpenRouterClient are recorded.
+
+    Returns:
+        The answer and the names of the tools the model asked for, offered or not, in order.
+    """
+    with mock.patch("django.utils.timezone.now", return_value=NOW), recorded_tools() as called:
+        answer = answer_question(question, client, today=TODAY, model=settings.LLM_CHEAP_MODEL)
+    return answer, called
