@@ -15,7 +15,7 @@ import zoneinfo
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -26,6 +26,7 @@ from django.db.models import (
     F,
     Func,
     IntegerField,
+    Max,
     OuterRef,
     QuerySet,
     Subquery,
@@ -287,6 +288,94 @@ def billed_totals(
         for docs in groups.values()
     ]
     return sorted(totals, key=lambda t: (t.currency, -t.net, t.customer_name))
+
+
+@dataclass(frozen=True)
+class PaymentBehavior:
+    """How one customer pays its invoices.
+
+    Attributes:
+        customer_id: Identifier of the customer.
+        customer_name: Name of the customer.
+        paid: Number of invoices paid in full.
+        paid_late: Number of those whose last payment is dated after the due date.
+        average_days_late: Mean days past the due date of the late ones, rounded half up; 0
+            when none was late.
+        overdue: Number of invoices still owed and past their due date today.
+        late_references: References of the invoices paid late, oldest due date first.
+        overdue_references: References of the overdue invoices, oldest due date first.
+    """
+
+    customer_id: int
+    customer_name: str
+    paid: int
+    paid_late: int
+    average_days_late: int
+    overdue: int
+    late_references: tuple[str, ...]
+    overdue_references: tuple[str, ...]
+
+
+def payment_behavior(
+    principal: Principal | None, customer_id: int | None = None
+) -> list[PaymentBehavior]:
+    """Describe how each customer pays: on time, late, or not yet while overdue.
+
+    A paid invoice was paid late when the last payment applied to it is dated after its due
+    date. Overdue invoices are those of list_overdue_invoices. Customers with neither paid nor
+    overdue invoices are left out.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+        customer_id: Only this customer, or every customer when None.
+
+    Returns:
+        One row per customer, ordered by customer name.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    paid = (
+        Invoice.objects.filter(kind=Invoice.Kind.INVOICE, status=Invoice.Status.PAID)
+        .values("customer_id", "customer__name", "reference", "due_date")
+        .annotate(paid_on=Max("allocations__payment__value_date"))
+        .order_by("due_date", "reference")
+    )
+    overdue = list_overdue_invoices(principal).values("customer_id", "customer__name", "reference")
+    if customer_id is not None:
+        paid, overdue = (
+            paid.filter(customer_id=customer_id),
+            overdue.filter(customer_id=customer_id),
+        )
+    names: dict[int, str] = {}
+    paid_count: dict[int, int] = {}
+    late: dict[int, list[tuple[str, int]]] = {}
+    owed: dict[int, list[str]] = {}
+    # ponytail: every paid invoice of the tenant is read; add a since date if histories grow huge.
+    for row in paid:
+        names[row["customer_id"]] = row["customer__name"]
+        paid_count[row["customer_id"]] = paid_count.get(row["customer_id"], 0) + 1
+        if row["paid_on"] is not None and row["paid_on"] > row["due_date"]:
+            days = (row["paid_on"] - row["due_date"]).days
+            late.setdefault(row["customer_id"], []).append((row["reference"], days))
+    for row in overdue:
+        names[row["customer_id"]] = row["customer__name"]
+        owed.setdefault(row["customer_id"], []).append(row["reference"])
+    rows = []
+    for customer, name in sorted(names.items(), key=lambda item: (item[1], item[0])):
+        days_late = [days for _, days in late.get(customer, [])]
+        average = Decimal(sum(days_late)) / len(days_late) if days_late else Decimal(0)
+        rows.append(
+            PaymentBehavior(
+                customer,
+                name,
+                paid_count.get(customer, 0),
+                len(days_late),
+                int(average.quantize(Decimal(1), ROUND_HALF_UP)),
+                len(owed.get(customer, [])),
+                tuple(reference for reference, _ in late.get(customer, [])),
+                tuple(owed.get(customer, [])),
+            )
+        )
+    return rows
 
 
 def list_customers(principal: Principal | None) -> QuerySet[Customer]:

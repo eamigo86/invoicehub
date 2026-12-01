@@ -45,6 +45,7 @@ from billing.services import (
     list_products,
     list_series,
     list_tax_rates,
+    payment_behavior,
     record_event,
     record_payment,
     reverse_payment,
@@ -82,7 +83,7 @@ from tenancy.context import TenantMismatch, tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tenancy.tokens import issue_token, list_api_tokens
-from tests.test_payments import issued_invoice
+from tests.test_payments import issued_invoice, pay
 from tests.test_reconciliation_apply import due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
 from tests.test_reconciliation_import import make_account
@@ -1306,6 +1307,40 @@ def test_a_principal_of_a_cannot_add_up_billing_while_b_is_current(
     a, b = tenants
     with tenant_context(b.pk), pytest.raises(PermissionDenied):
         billed_totals(owner_of(a), date.min, date.max)
+
+
+def test_the_payment_behavior_of_a_and_b_only_covers_their_own_customers(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """Each tenant describes how its own customers pay and never the other's.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    complete_issuer(a, b)
+    for tenant in tenants:
+        with tenant_context(tenant.pk):
+            customer = Customer.objects.create(name=f"{tenant.name} client")
+            invoice = issued_invoice(owner_of(tenant), customer)
+            pay(owner_of(tenant), [(invoice, invoice.total)])
+    for tenant in tenants:
+        with tenant_context(tenant.pk):
+            [row] = payment_behavior(owner_of(tenant))
+            assert (row.customer_name, row.paid) == (f"{tenant.name} client", 1)
+
+
+def test_a_principal_of_a_cannot_read_payment_behavior_while_b_is_current(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """A principal of A is refused under B, even holding every permission.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(b.pk), pytest.raises(PermissionDenied):
+        payment_behavior(owner_of(a))
 
 
 def test_a_principal_of_a_cannot_preview_totals_while_b_is_current(

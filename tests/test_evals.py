@@ -270,6 +270,7 @@ def test_the_write_tools_are_classified() -> None:
         "get_customer",
         "explain_match",
         "billed_totals",
+        "payment_behavior",
     }
 
 
