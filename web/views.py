@@ -7,6 +7,7 @@ from functools import wraps
 from typing import Any
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -442,6 +443,7 @@ def invoices(request: HttpRequest) -> HttpResponse:
         "rows": shown,
         "query": f"{filters.urlencode()}&" if filters else "",
         "can_write": has_permission(principal, Permission.INVOICES_WRITE),
+        "ai_enabled": bool(settings.OPENROUTER_API_KEY),
     }
     template = "web/_invoice_table.html" if _is_htmx(request) else "web/invoice_list.html"
     return render(request, template, context, status=status)

@@ -709,3 +709,19 @@ class ReassignForm(forms.Form):
         field.label_from_instance = lambda row: (
             f"{row.reference} - {row.customer} - {money(due[row.pk], row.currency)} due"
         )
+
+
+class AiDraftForm(forms.Form):
+    """The free text the assistant turns into a draft invoice."""
+
+    text = forms.CharField(
+        label="Describe the invoice",
+        max_length=4000,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 5,
+                "class": CONTROL,
+                "placeholder": "Bill Acme for March: 3 licenses at $49 and the setup, $300",
+            }
+        ),
+    )

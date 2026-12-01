@@ -1,0 +1,55 @@
+{% load money %}<div id="ai-draft" class="space-y-6">
+    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Draft with AI</h1>
+    {% if notice %}
+        <p role="status" class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{{ notice }}</p>
+    {% elif draft %}
+        <section aria-labelledby="review-title" class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 id="review-title" class="text-lg font-medium text-slate-900">Review the draft</h2>
+            <p class="text-sm text-slate-700">Customer as the assistant read it: <strong>{{ draft.customer_name }}</strong></p>
+            {% if not match %}
+                <p role="status" class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">No customer matched that name, so you must pick one.</p>
+            {% endif %}
+            <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-slate-200 text-sm">
+                    <thead class="text-left text-slate-500">
+                        <tr>
+                            <th scope="col" class="px-3 py-2 font-medium">Description</th>
+                            <th scope="col" class="px-3 py-2 font-medium">Quantity</th>
+                            <th scope="col" class="px-3 py-2 font-medium">Unit price</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for line in draft.lines %}
+                            <tr>
+                                <td class="px-3 py-2">{{ line.description }}</td>
+                                <td class="px-3 py-2">{{ line.quantity.normalize }}</td>
+                                <td class="px-3 py-2">{{ line.unit_price_minor|money:active_tenant.default_currency }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if draft.needs_review %}
+                <div role="status" class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                    <p class="font-medium">Check these before confirming</p>
+                    <ul class="mt-1 list-disc pl-5">{% for item in draft.needs_review %}<li>{{ item }}</li>{% endfor %}</ul>
+                </div>
+            {% endif %}
+            <p class="text-sm text-slate-600">This is only a proposal. Confirming creates a draft invoice, which is never issued or sent until you do it.</p>
+        </section>
+    {% else %}
+        <form method="post" action="{% url 'web:ai_draft' %}" hx-post="{% url 'web:ai_draft' %}" hx-target="#ai-draft" hx-swap="outerHTML" class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div role="alert" class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                    {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+                </div>
+            {% endif %}
+            <div>
+                <label for="{{ form.text.id_for_label }}" class="block text-sm font-medium text-slate-700">{{ form.text.label }}</label>{{ form.text }}
+                {% for error in form.text.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+            </div>
+            <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Draft invoice</button>
+        </form>
+    {% endif %}
+</div>
