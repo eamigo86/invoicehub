@@ -8,11 +8,13 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from django.core.exceptions import ValidationError
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
 from assistant.llm import BudgetExceeded, LLMError, OpenRouterClient
+from assistant.tools import ToolError
 from billing.models import AuditEvent, Invoice, InvoiceEmail, Reminder
 from tenancy.context import tenant_context
 from tenancy.models import Membership, Tenant
@@ -349,6 +351,32 @@ def test_a_budget_spent_during_the_call_shows_the_notice(
     assert text_of(REMINDER_BUDGET_SPENT) in text(response)
 
 
+def test_a_refusal_of_the_tool_during_the_call_shows_its_message(
+    client: Client, model: FakeTransport, monkeypatch: pytest.MonkeyPatch, later: Callable[[], None]
+) -> None:
+    """An invoice paid between the page and the post makes the tool refuse with a 422.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+        monkeypatch: Pytest monkeypatch fixture.
+        later: Moves the clock ahead.
+    """
+    tenant, user = signed_in(client)
+    invoice = make_invoice(tenant, user.pk, later)
+
+    def refused(*args: Any) -> None:
+        raise ToolError("The invoice was paid meanwhile.")
+
+    monkeypatch.setattr("web.ai.draft_reminder", refused)
+    response = client.post(new_url(invoice))
+    body = text(response)
+    assert response.status_code == 422
+    assert 'role="alert"' in body
+    assert "The invoice was paid meanwhile." in body
+    assert stored(tenant) == []
+
+
 def test_an_invoice_that_is_not_overdue_gets_a_notice_and_no_draft(
     client: Client, model: FakeTransport, later: Callable[[], None]
 ) -> None:
@@ -602,6 +630,39 @@ def test_a_paid_invoice_shows_the_error_and_queues_nothing(
         assert InvoiceEmail.objects.count() == 0
     [saved] = stored(tenant)
     assert saved.email is None
+
+
+def test_a_send_refused_by_validation_rolls_the_edit_back(
+    client: Client,
+    enqueued_email: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    later: Callable[[], None],
+) -> None:
+    """A ValidationError from the send shows its message with a 422 and keeps the draft as it was.
+
+    Args:
+        client: Django test client fixture.
+        enqueued_email: Mock standing in for the email task delay.
+        monkeypatch: Pytest monkeypatch fixture.
+        later: Moves the clock ahead.
+    """
+    tenant, user = signed_in(client)
+    invoice = make_invoice(tenant, user.pk, later)
+    reminder = add_reminder(tenant, invoice)
+
+    def refused(*args: Any) -> None:
+        raise ValidationError("An invoice needs at least one recipient to be sent.")
+
+    monkeypatch.setattr("web.ai.send_reminder", refused)
+    response = client.post(review_url(reminder), send_form())
+    body = text(response)
+    assert response.status_code == 422
+    assert "The reminder could not be sent: An invoice needs at least one recipient" in body
+    enqueued_email.assert_not_called()
+    [saved] = stored(tenant)
+    assert (saved.subject, saved.email) == ("Gentle nudge", None)
+    with tenant_context(tenant.pk):
+        assert not AuditEvent.objects.filter(action="reminder.updated").exists()
 
 
 def test_an_invalid_form_is_a_422_with_the_errors(
