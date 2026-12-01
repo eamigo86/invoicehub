@@ -10,6 +10,9 @@ x-app-env: &app-env
   CACHE_URL: redis://redis:6379/1
   EMAIL_URL: smtp://mailpit:1025
   ENV_FILE: /nonexistent
+  # The containers ignore .env, so the assistant's key comes from the shell or from the .env
+  # that Compose reads for interpolation. Empty means model calls fail and the rest works.
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   # Demo only: the public read-only token behind /graphiql/. Fictitious and published on
   # purpose, like the demo password in reconciliation/seed.py. Never use it outside Compose.
   GRAPHIQL_TOKEN: ih_demo-graphiql-public-read-only-token
