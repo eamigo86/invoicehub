@@ -3,17 +3,23 @@
 from typing import Any
 
 from django.conf import settings
+from django.contrib import messages
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
-from django.views.decorators.http import require_http_methods
+from django.urls import reverse
+from django.views.decorators.http import require_http_methods, require_POST
+from pydantic import ValidationError
 
 from assistant.drafts import DraftInvoice, draft_from_text
 from assistant.llm import BudgetExceeded, LLMError, OpenRouterClient
 from assistant.services import budget_spent
+from assistant.tools import ToolError, call_tool
 from billing.models import Customer
 from billing.services import list_customers
-from web.forms import AiDraftForm
+from tenancy.permissions import Principal
+from web.editor import _go
+from web.forms import AiConfirmForm, AiDraftForm
 from web.views import _is_htmx, _writer, tenant_required
 
 NOT_SET_UP = "AI drafting is not set up. Ask an administrator to configure OPENROUTER_API_KEY."
@@ -60,21 +66,53 @@ def _match(customers: list[Customer], name: str) -> Customer | None:
     return partial[0] if len(partial) == 1 else None
 
 
-def _review(request: HttpRequest, principal: Any, draft: DraftInvoice) -> HttpResponse:
+def _review(
+    request: HttpRequest,
+    principal: Principal,
+    draft: DraftInvoice,
+    form: AiConfirmForm | None = None,
+    status: int = 200,
+) -> HttpResponse:
     """Show the draft the model proposed, with the customer it seems to mean.
 
     Args:
         request: Current request.
         principal: Acting principal, who may write invoices.
         draft: Draft that passed schema validation.
+        form: Confirm form to show, for example one with errors; a fresh one by default.
+        status: HTTP status of the response.
 
     Returns:
         The review page or fragment.
     """
-    # Row-Level Security shows no rows outside a transaction, and this view runs in none.
+    # Row-Level Security shows no rows outside a transaction, and the draft view runs in none,
+    # so the customers are read and the page is rendered inside an explicit atomic block.
     with transaction.atomic():
-        customers = list(list_customers(principal).order_by("name"))
-    return _render(request, draft=draft, match=_match(customers, draft.customer_name))
+        rows = list_customers(principal).order_by("name")
+        customers = list(rows)
+        match = _match(customers, draft.customer_name)
+        form = form or AiConfirmForm(None, rows, initial={"customer": match})
+        return _render(request, status, draft=draft, match=match, customers=customers, confirm=form)
+
+
+def _pending(request: HttpRequest, principal: Principal) -> DraftInvoice | None:
+    """Restore the draft that waits in the session for the active tenant.
+
+    Args:
+        request: Current request.
+        principal: Acting principal.
+
+    Returns:
+        The draft, or None when none waits, it was reviewed under another tenant, or what the
+        session holds is not a valid draft.
+    """
+    pending = request.session.get("ai_draft")
+    if not isinstance(pending, dict) or pending.get("tenant_id") != str(principal.tenant_id):
+        return None
+    try:
+        return DraftInvoice.model_validate(pending.get("draft"))
+    except ValidationError:
+        return None
 
 
 @transaction.non_atomic_requests
@@ -118,3 +156,46 @@ def ai_draft(request: HttpRequest) -> HttpResponse:
         "draft": draft.model_dump(mode="json"),
     }
     return _review(request, principal, draft)
+
+
+@tenant_required
+@require_POST
+def ai_draft_confirm(request: HttpRequest) -> HttpResponse:
+    """Create the draft invoice from the reviewed AI draft, for the customer the user chose.
+
+    The invoice is created through the same tool the assistant uses, so it is a draft that
+    the audit log attributes to the assistant acting for the user. Nothing is issued or sent.
+
+    Args:
+        request: Current request of a member who may write invoices.
+
+    Returns:
+        A redirect to the new draft, or the review again with the errors.
+    """
+    principal = _writer(request)
+    draft = _pending(request, principal)
+    if draft is None:
+        messages.error(request, "That AI draft is no longer available. Paste the text again.")
+        return _go(request, reverse("web:ai_draft"))
+    form = AiConfirmForm(request.POST, list_customers(principal).order_by("name"))
+    if not form.is_valid():
+        return _review(request, principal, draft, form, 422)
+    arguments = {
+        "customer_id": form.cleaned_data["customer"].pk,
+        "lines": [
+            {
+                "description": line.description,
+                "quantity": line.quantity,
+                "unit_price_cents": line.unit_price_minor,
+            }
+            for line in draft.lines
+        ],
+    }
+    try:
+        result = call_tool(principal, "create_draft_invoice", arguments)
+    except ToolError as exc:
+        form.add_error(None, str(exc))
+        return _review(request, principal, draft, form, 422)
+    del request.session["ai_draft"]
+    messages.success(request, "The AI draft was saved. Review it before issuing.")
+    return _go(request, reverse("web:invoice_detail", args=[result["id"]]))

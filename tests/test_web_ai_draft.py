@@ -3,6 +3,7 @@
 import json
 from decimal import Decimal
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from django.test import Client
@@ -10,7 +11,10 @@ from django.urls import reverse
 
 from assistant.llm import LLMError, OpenRouterClient
 from assistant.models import LLMCall
+from assistant.tools import ToolError
+from billing.models import AuditEvent, Invoice
 from tenancy.context import tenant_context
+from tenancy.models import Tenant
 from tests.test_assistant_llm import FakeTransport, usage_reply
 from tests.test_tenant_selection import text
 from tests.test_web_customers import make_customer, viewer_signed_in
@@ -20,6 +24,7 @@ from tests.test_web_invoices import HTMX
 pytestmark = pytest.mark.django_db(transaction=True)
 
 PAGE = "/ai/draft/"
+CONFIRM = "/ai/draft/confirm/"
 TEXT = "Bill Acme for March: 3 licenses at $49 and the setup, $300"
 NOT_SET_UP = "AI drafting is not set up."
 BUDGET = "This month&#x27;s AI budget is spent."
@@ -335,3 +340,225 @@ def test_anonymous_visitors_go_to_the_login(client: Client, model: FakeTransport
     """
     assert client.get(PAGE).status_code == 302
     assert model.calls == []
+
+
+def reviewed(client: Client, model: FakeTransport, customer: str = "Acme") -> None:
+    """Draft from text so that the session holds a draft for the active tenant.
+
+    Args:
+        client: Signed-in test client.
+        model: Transport behind the model client.
+        customer: Customer name the model reads.
+    """
+    model.responses.append(model_reply(customer))
+    assert client.post(PAGE, {"text": TEXT}).status_code == 200
+
+
+def invoices(tenant: Tenant) -> list[Invoice]:
+    """List the invoices of a tenant.
+
+    Args:
+        tenant: Tenant to read.
+
+    Returns:
+        The invoices.
+    """
+    with tenant_context(tenant.pk):
+        return list(Invoice.objects.all())
+
+
+def test_the_confirm_route_is_named() -> None:
+    """The confirm endpoint has a stable name and path."""
+    assert reverse("web:ai_draft_confirm") == CONFIRM
+
+
+def test_the_review_offers_the_customers_with_the_match_chosen(
+    client: Client, model: FakeTransport
+) -> None:
+    """The select lists the tenant's customers, preselects the match and posts to confirm.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+    """
+    tenant, _ = signed_in(client)
+    acme = make_customer(tenant, "Acme")
+    globex = make_customer(tenant, "Globex")
+    model.responses.append(model_reply())
+    body = text(client.post(PAGE, {"text": TEXT}, headers=HTMX))
+    assert f'<option value="{acme.pk}" selected>' in body
+    assert f'<option value="{globex.pk}">' in body
+    assert 'hx-post="/ai/draft/confirm/"' in body
+    assert "Create draft" in body
+
+
+def test_a_tenant_without_customers_gets_a_link_to_create_one(
+    client: Client, model: FakeTransport
+) -> None:
+    """With nobody to invoice there is no form, only a way to add a customer.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+    """
+    signed_in(client)
+    model.responses.append(model_reply())
+    body = text(client.post(PAGE, {"text": TEXT}))
+    assert "Create draft" not in body
+    assert 'href="/customers/new/"' in body
+
+
+def test_confirming_creates_one_draft_with_the_drafted_lines(
+    client: Client, model: FakeTransport
+) -> None:
+    """The chosen customer gets a draft invoice with the lines as drafted, then the detail page.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+    """
+    tenant, _ = signed_in(client)
+    acme = make_customer(tenant, "Acme")
+    reviewed(client, model)
+    response = client.post(CONFIRM, {"customer": acme.pk})
+    (invoice,) = invoices(tenant)
+    assert response.status_code == 302
+    assert response.headers["Location"] == f"/invoices/{invoice.pk}/"
+    assert (invoice.status, invoice.customer_id) == (Invoice.Status.DRAFT, acme.pk)
+    with tenant_context(tenant.pk):
+        rows = [
+            (row.description, row.quantity, row.unit_price)
+            for row in invoice.lines.order_by("position")
+        ]
+    assert rows == [
+        ("License <b>March</b>", Decimal(3), 4900),
+        ("Setup", Decimal(1), 30000),
+    ]
+    assert "ai_draft" not in client.session
+    assert "The AI draft was saved." in text(client.get(response.headers["Location"]))
+
+
+def test_confirming_with_htmx_redirects_the_browser(client: Client, model: FakeTransport) -> None:
+    """HTMX gets an HX-Redirect header instead of a 302.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+    """
+    tenant, _ = signed_in(client)
+    acme = make_customer(tenant, "Acme")
+    reviewed(client, model)
+    response = client.post(CONFIRM, {"customer": acme.pk}, headers=HTMX)
+    (invoice,) = invoices(tenant)
+    assert response.status_code == 200
+    assert response.headers["HX-Redirect"] == f"/invoices/{invoice.pk}/"
+
+
+def test_the_audit_event_names_the_assistant_and_the_user(
+    client: Client, model: FakeTransport
+) -> None:
+    """The creation is recorded as made by the assistant for the signed-in user.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+    """
+    tenant, user = signed_in(client)
+    acme = make_customer(tenant, "Acme")
+    reviewed(client, model)
+    client.post(CONFIRM, {"customer": acme.pk})
+    with tenant_context(tenant.pk):
+        event = AuditEvent.objects.get(action="invoice.created")
+    assert (event.actor_kind, event.actor_user_id) == (AuditEvent.ActorKind.AI, user.pk)
+
+
+def test_confirming_never_issues_or_sends(
+    client: Client, model: FakeTransport, enqueued: MagicMock, enqueued_email: MagicMock
+) -> None:
+    """Nothing is issued, rendered or emailed.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+        enqueued: Mock of the PDF task.
+        enqueued_email: Mock of the email task.
+    """
+    tenant, _ = signed_in(client)
+    acme = make_customer(tenant, "Acme")
+    reviewed(client, model)
+    client.post(CONFIRM, {"customer": acme.pk})
+    (invoice,) = invoices(tenant)
+    assert (invoice.status, invoice.number) == (Invoice.Status.DRAFT, None)
+    enqueued.assert_not_called()
+    enqueued_email.assert_not_called()
+
+
+def test_confirming_without_a_pending_draft_goes_back_to_the_form(client: Client) -> None:
+    """With nothing in the session the user is asked to paste the text again.
+
+    Args:
+        client: Django test client fixture.
+    """
+    tenant, _ = signed_in(client)
+    acme = make_customer(tenant, "Acme")
+    response = client.post(CONFIRM, {"customer": acme.pk})
+    assert response.status_code == 302
+    assert response.headers["Location"] == PAGE
+    assert "That AI draft is no longer available." in text(client.get("/"))
+    assert invoices(tenant) == []
+
+
+def test_a_customer_that_is_not_chosen_answers_422(client: Client, model: FakeTransport) -> None:
+    """A missing or unknown customer re-renders the review and creates nothing.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+    """
+    tenant, _ = signed_in(client)
+    make_customer(tenant, "Acme")
+    reviewed(client, model)
+    for data in ({}, {"customer": 999999}):
+        response = client.post(CONFIRM, data, headers=HTMX)
+        assert response.status_code == 422
+        assert "Setup" in text(response)
+    assert invoices(tenant) == []
+    assert "ai_draft" in client.session
+
+
+def test_a_refused_tool_call_shows_the_reason(
+    client: Client, model: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ToolError becomes a form error with status 422 and the draft stays pending.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tenant, _ = signed_in(client)
+    acme = make_customer(tenant, "Acme")
+    reviewed(client, model)
+
+    def refuse(*args: Any) -> dict[str, Any]:
+        raise ToolError("Customer not found.")
+
+    monkeypatch.setattr("web.ai.call_tool", refuse)
+    response = client.post(CONFIRM, {"customer": acme.pk})
+    assert response.status_code == 422
+    assert "Customer not found." in text(response)
+    assert "ai_draft" in client.session
+
+
+def test_confirm_is_for_writers_and_posts_only(client: Client, model: FakeTransport) -> None:
+    """A viewer gets 403 and a GET gets 405.
+
+    Args:
+        client: Django test client fixture.
+        model: Transport behind the model client.
+    """
+    signed_in(client)
+    assert client.get(CONFIRM).status_code == 405
+    viewer = Client()
+    viewer_signed_in(viewer)
+    assert viewer.post(CONFIRM, {"customer": 1}).status_code == 403

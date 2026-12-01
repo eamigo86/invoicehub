@@ -2761,6 +2761,7 @@ def test_an_api_token_does_not_open_the_token_pages(world: World, tokens: Tokens
 
 
 AI_DRAFT = "/ai/draft/"
+AI_CONFIRM = "/ai/draft/confirm/"
 
 
 @pytest.fixture
@@ -2851,3 +2852,121 @@ def test_an_api_token_does_not_open_the_ai_page(world: World, model: FakeTranspo
         assert response.status_code == 302
         assert response.headers["Location"].startswith("/accounts/login/")
     assert model.calls == []
+
+
+def invoice_counts(world: World) -> tuple[int, int]:
+    """Count the invoices of each tenant.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The counts of tenants A and B.
+    """
+    counts = []
+    for tenant in (world.a, world.b):
+        with tenant_context(tenant.pk):
+            counts.append(Invoice.objects.count())
+    return counts[0], counts[1]
+
+
+def customer_of(tenant: Tenant) -> Customer:
+    """Find the one customer the world created in a tenant.
+
+    Args:
+        tenant: Tenant to read.
+
+    Returns:
+        The customer.
+    """
+    with tenant_context(tenant.pk):
+        customer: Customer = Customer.objects.get()
+    return customer
+
+
+def test_confirming_with_a_customer_of_b_creates_nothing(
+    world: World, model: FakeTransport
+) -> None:
+    """The id of B's customer is not a choice in A, so the confirm answers 422.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    world.client.post(AI_DRAFT, {"text": "Bill Secret Client"})
+    before = invoice_counts(world)
+    response = world.client.post(AI_CONFIRM, {"customer": customer_of(world.b).pk})
+    assert response.status_code == 422
+    assert invoice_counts(world) == before
+
+
+def test_the_review_offers_only_the_customers_of_a(world: World, model: FakeTransport) -> None:
+    """B's customer is not an option of the select, even though its name was drafted.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    with tenant_context(world.b.pk):
+        secret = Customer.objects.create(name="Secret Client")
+    body = world.client.post(AI_DRAFT, {"text": "Bill Secret Client"}).content.decode()
+    assert f'value="{customer_of(world.a).pk}"' in body
+    assert f'value="{secret.pk}"' not in body
+
+
+def test_a_draft_reviewed_in_a_cannot_be_confirmed_in_b(world: World, model: FakeTransport) -> None:
+    """After switching to B, the pending draft of A is refused and B gets no invoice.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    Membership.objects.create(user=world.ann, tenant=world.b, role=Membership.Role.OWNER)
+    world.client.post(AI_DRAFT, {"text": "Bill Secret Client"})
+    world.client.post(f"/tenants/{world.b.pk}/select/")
+    before = invoice_counts(world)
+    response = world.client.post(AI_CONFIRM, {"customer": customer_of(world.b).pk})
+    assert response.status_code == 302
+    assert response.headers["Location"] == AI_DRAFT
+    assert invoice_counts(world) == before
+
+
+def test_a_tampered_session_tenant_cannot_confirm_an_ai_draft(
+    world: World, model: FakeTransport
+) -> None:
+    """With B in the session, the confirm sends ann to the picker and creates nothing.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    world.client.post(AI_DRAFT, {"text": "Bill Secret Client"})
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = invoice_counts(world)
+    response = world.client.post(AI_CONFIRM, {"customer": customer_of(world.b).pk})
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/tenants/?next=")
+    assert invoice_counts(world) == before
+
+
+def test_an_api_token_cannot_confirm_an_ai_draft(world: World, model: FakeTransport) -> None:
+    """A token of B sent to the confirm route is not a session.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+    """
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_WRITE])
+    before = invoice_counts(world)
+    response = Client().post(
+        AI_CONFIRM,
+        {"customer": customer_of(world.b).pk},
+        headers={"Authorization": f"Bearer {raw}"},
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/accounts/login/")
+    assert invoice_counts(world) == before
