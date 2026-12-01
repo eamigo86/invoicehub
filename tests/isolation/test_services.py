@@ -26,6 +26,7 @@ from billing.models import (
 from billing.services import (
     CurrencyTotal,
     DraftLine,
+    billed_totals,
     delete_customer,
     delete_draft,
     delete_product,
@@ -1271,6 +1272,40 @@ def test_a_principal_of_a_cannot_list_overdue_invoices_while_b_is_current(
     a, b = tenants
     with tenant_context(b.pk), pytest.raises(PermissionDenied):
         list_overdue_invoices(owner_of(a))
+
+
+def test_the_billed_totals_of_a_and_b_only_add_their_own_rows(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """Each tenant adds up its own issued invoices and never the other's.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    complete_issuer(a, b)
+    for tenant, cents in ((a, 1000), (b, 70000)):
+        with tenant_context(tenant.pk):
+            issued_invoice(
+                owner_of(tenant), Customer.objects.create(name=f"{tenant.name} client"), cents
+            )
+    for tenant, cents in ((a, 1000), (b, 70000)):
+        with tenant_context(tenant.pk):
+            [row] = billed_totals(owner_of(tenant), date.min, date.max)
+            assert (row.customer_name, row.invoiced) == (f"{tenant.name} client", cents)
+
+
+def test_a_principal_of_a_cannot_add_up_billing_while_b_is_current(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    """A principal of A is refused under B, even holding every permission.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(b.pk), pytest.raises(PermissionDenied):
+        billed_totals(owner_of(a), date.min, date.max)
 
 
 def test_a_principal_of_a_cannot_preview_totals_while_b_is_current(

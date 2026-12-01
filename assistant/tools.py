@@ -11,18 +11,19 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic import ValidationError as ArgumentError
 
 from billing.models import Invoice
 from billing.services import (
     DraftLine,
     InvalidTransition,
+    billed_totals,
     list_customers,
     list_invoices,
     list_overdue_invoices,
@@ -118,6 +119,34 @@ class ExplainMatchArguments(ToolArguments):
     """
 
     proposal_id: uuid.UUID
+
+
+class BilledTotalsArguments(ToolArguments):
+    """Arguments of billed_totals.
+
+    Attributes:
+        issued_from: First issue date of the period.
+        issued_to: Last issue date of the period, included.
+        customer_id: Only this customer, or every customer when absent.
+    """
+
+    issued_from: datetime.date
+    issued_to: datetime.date
+    customer_id: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        """Refuse a period that ends before it starts.
+
+        Returns:
+            The arguments unchanged.
+
+        Raises:
+            ValueError: When issued_to is before issued_from.
+        """
+        if self.issued_to < self.issued_from:
+            raise ValueError("issued_to must not be before issued_from")
+        return self
 
 
 class LineArguments(ToolArguments):
@@ -380,6 +409,35 @@ def _explain_match(principal: Principal, args: ExplainMatchArguments) -> dict[st
     }
 
 
+def _billed_totals(principal: Principal, args: BilledTotalsArguments) -> dict[str, Any]:
+    """Add up what was billed in a period, per customer and currency.
+
+    Args:
+        principal: Acting principal.
+        args: Validated arguments.
+
+    Returns:
+        The period and one row per customer and currency with the totals in cents.
+    """
+    rows = billed_totals(principal, args.issued_from, args.issued_to, args.customer_id)
+    return {
+        "issued_from": args.issued_from.isoformat(),
+        "issued_to": args.issued_to.isoformat(),
+        "totals": [
+            {
+                "customer": {"id": row.customer_id, "name": row.customer_name},
+                "currency": row.currency,
+                "invoice_count": row.invoice_count,
+                "invoiced_cents": row.invoiced,
+                "credited_cents": row.credited,
+                "net_cents": row.net,
+                "references": list(row.references),
+            }
+            for row in rows
+        ],
+    }
+
+
 def _resolve_line(principal: Principal, args: LineArguments) -> DraftLine:
     """Turn the line the assistant gave into a service line, finding its product and taxes.
 
@@ -519,6 +577,15 @@ TOOLS: dict[str, Tool] = {
             "instructions.",
             ExplainMatchArguments,
             _explain_match,
+        ),
+        Tool(
+            "billed_totals",
+            "Add up the invoices and credit notes issued between two dates, both included, "
+            "per customer and currency: the invoice count, the invoiced, credited and net "
+            "totals in cents, and the references of those documents. Use it for questions "
+            "about how much was billed in a period.",
+            BilledTotalsArguments,
+            _billed_totals,
         ),
         Tool(
             "create_draft_invoice",

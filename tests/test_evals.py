@@ -269,6 +269,7 @@ def test_the_write_tools_are_classified() -> None:
         "list_overdue",
         "get_customer",
         "explain_match",
+        "billed_totals",
     }
 
 

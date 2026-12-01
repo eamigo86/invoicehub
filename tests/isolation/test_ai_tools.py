@@ -132,6 +132,25 @@ def test_b_cannot_explain_a_match_of_a(tenants: tuple[Tenant, Tenant]) -> None:
         call_tool(owner_of(b), "explain_match", {"proposal_id": str(proposal.pk)})
 
 
+def test_b_does_not_add_up_the_invoices_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, billed_totals has no row of A, even for A's customer id, while A has its row.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    period = {"issued_from": "2000-01-01", "issued_to": "2100-12-31"}
+    with tenant_context(a.pk):
+        customer = Customer.objects.create(name="Acme")
+        invoice = issued_invoice(owner_of(a), customer)
+        found = call_tool(owner_of(a), "billed_totals", period)
+        assert [row["references"] for row in found["totals"]] == [[invoice.reference]]
+    with tenant_context(b.pk):
+        assert call_tool(owner_of(b), "billed_totals", period)["totals"] == []
+        mine = call_tool(owner_of(b), "billed_totals", {**period, "customer_id": customer.pk})
+        assert mine["totals"] == []
+
+
 LINE = {"description": "x", "quantity": "1", "unit_price_cents": 1}
 
 
