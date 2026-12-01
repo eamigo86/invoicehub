@@ -1,6 +1,7 @@
 """Business question evals offline: the seed, the scoring and the recording of tool calls."""
 
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -10,11 +11,14 @@ from pydantic import ValidationError
 
 from accounts.models import User
 from assistant.llm import OpenRouterClient
+from assistant.questions import READ_TOOLS
 from assistant.tools import call_tool
+from billing.models import Invoice
 from evals.harness import (
     NOW,
     QuestionCase,
     ask,
+    load_eval_cases,
     numbers_in,
     score_question,
     seed_business,
@@ -22,6 +26,8 @@ from evals.harness import (
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.test_assistant_llm import FakeTransport, call, reply
+
+EVALS = Path(__file__).resolve().parents[1] / "evals"
 
 
 @pytest.fixture
@@ -173,3 +179,20 @@ def test_the_seed_gives_the_figures_the_cases_expect(principal: Principal) -> No
     assert [
         (r["reference"], r["balance_due_cents"], r["days_overdue"]) for r in overdue["invoices"]
     ] == [("INV-2026-00007", 110000, 32), ("INV-2026-00010", 50000, 5)]
+
+
+@pytest.mark.django_db
+def test_the_business_question_suite_is_well_formed(principal: Principal) -> None:
+    """There are about twenty unique cases, every tool is a read tool, every cite is seeded.
+
+    Args:
+        principal: Principal that seeds the data.
+    """
+    cases = load_eval_cases(EVALS / "business_questions.yaml", QuestionCase)
+    ids = [c.id for c in cases]
+    assert len(cases) >= 20 and len(set(ids)) == len(ids)
+    seed_business(principal)
+    references = set(Invoice.objects.values_list("reference", flat=True))
+    for c in cases:
+        assert {name for entry in c.tools for name in entry.split("|")} <= set(READ_TOOLS), c.id
+        assert set(c.cites) <= references, c.id
