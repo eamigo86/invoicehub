@@ -764,3 +764,9 @@ def test_a_principal_of_another_tenant_is_refused_before_sending(principal: Prin
             client.complete_structured([], Total, model=MODEL)
         assert not LLMCall.objects.exists()
     assert transport.calls == []
+
+
+def test_a_call_is_labelled_by_model_and_outcome() -> None:
+    """The label names the model and how the call ended."""
+    call = LLMCall(model="vendor/small", outcome=LLMCall.Outcome.INVALID)
+    assert str(call) == "vendor/small invalid"
