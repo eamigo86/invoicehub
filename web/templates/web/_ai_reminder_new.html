@@ -1,0 +1,22 @@
+{% load money %}<div id="ai-reminder-new" class="space-y-6">
+    <p class="text-sm"><a href="{% url 'web:invoice_detail' invoice.pk %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">&larr; Back to the invoice</a></p>
+    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Draft a reminder with AI</h1>
+    <dl class="grid gap-4 rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm sm:grid-cols-2 lg:grid-cols-4">
+        <div><dt class="text-slate-500">Invoice</dt><dd class="font-medium text-slate-900">{{ invoice.reference }}</dd></div>
+        <div><dt class="text-slate-500">Customer</dt><dd class="font-medium text-slate-900">{{ invoice.customer_details.name|default:invoice.customer.name }}</dd></div>
+        <div><dt class="text-slate-500">Balance due</dt><dd class="font-medium text-slate-900">{% if overdue %}{{ overdue.due|money:invoice.currency }}{% else %}&mdash;{% endif %}</dd></div>
+        <div><dt class="text-slate-500">Due date</dt><dd class="font-medium text-slate-900">{{ invoice.due_date|date:"M j, Y"|default:"—" }}</dd></div>
+    </dl>
+    {% if notice %}
+        <p role="status" class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{{ notice }}</p>
+    {% else %}
+        {% if error %}
+            <div role="alert" class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"><p>{{ error }}</p></div>
+        {% endif %}
+        <form method="post" action="{% url 'web:ai_reminder_new' invoice.pk %}" hx-post="{% url 'web:ai_reminder_new' invoice.pk %}" hx-target="#ai-reminder-new" hx-swap="outerHTML" class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            {% csrf_token %}
+            <p class="text-sm text-slate-600">The assistant only drafts the reminder; nothing is sent until you click Send on the next page, after you have checked and edited the text.</p>
+            <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Draft reminder</button>
+        </form>
+    {% endif %}
+</div>

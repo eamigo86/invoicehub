@@ -143,4 +143,17 @@
             {% endif %}
         </section>
     {% endif %}
+    {% if invoice.status != "draft" %}
+        <section aria-labelledby="reminders-title" class="mt-6 rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm">
+            <h2 id="reminders-title" class="font-medium text-slate-500">Reminders</h2>
+            {% for reminder in reminders %}
+                <p class="mt-2 flex flex-wrap justify-between gap-2 text-slate-700"><span><span class="font-medium text-slate-900">{{ reminder.get_tone_display }}</span> &middot; {{ reminder.subject }}</span><span>{% if reminder.email %}{% if reminder.email.sent_at %}Sent{% else %}Queued{% endif %}{% else %}Draft{% if can_write %} &middot; <a href="{% url 'web:ai_reminder' reminder.pk %}" class="text-indigo-700 hover:underline">Review and send</a>{% endif %}{% endif %}</span></p>
+            {% empty %}
+                <p class="mt-2 text-slate-500">No reminders yet</p>
+            {% endfor %}
+            {% if can_remind %}
+                <p class="mt-4"><a href="{% url 'web:ai_reminder_new' invoice.pk %}" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Draft a reminder with AI</a></p>
+            {% endif %}
+        </section>
+    {% endif %}
 {% endblock content %}

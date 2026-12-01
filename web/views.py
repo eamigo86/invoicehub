@@ -30,7 +30,9 @@ from billing.services import (
     list_customers,
     list_invoice_emails,
     list_invoices,
+    list_overdue_invoices,
     list_products,
+    list_reminders,
     save_customer,
     save_product,
 )
@@ -542,6 +544,7 @@ def detail_response(
         "credited": invoice.credited_total(),
         "balance": invoice.balance_due() if _has_balance(invoice) else None,
         "pdf_ready": bool(invoice.pdf),
+        "can_write": can_write,
         "can_edit": invoice.kind == Invoice.Kind.INVOICE and is_draft and can_write,
         "can_issue": is_draft and can_write,
         "can_credit": invoice.kind == Invoice.Kind.INVOICE
@@ -554,6 +557,10 @@ def detail_response(
         "send_recipients": ", ".join((invoice.customer_details or {}).get("emails", [])),
         "payment_form": payment_form,
         "sends": sends,
+        "can_remind": can_write and list_overdue_invoices(principal).filter(pk=invoice.pk).exists(),
+        "reminders": list(
+            list_reminders(principal).filter(invoice=invoice).select_related("email")
+        ),
         "sends_pending": any(send.sent_at is None for send in sends),
     }
     payable = invoice.kind == Invoice.Kind.INVOICE and invoice.status in Invoice.PAYABLE_STATUSES

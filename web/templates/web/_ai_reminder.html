@@ -1,0 +1,37 @@
+<div id="ai-reminder" class="space-y-6">
+    <p class="text-sm"><a href="{% url 'web:invoice_detail' invoice.pk %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">&larr; Back to {{ invoice.reference }}</a></p>
+    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Payment reminder</h1>
+    {% if reminder.email %}
+        <section aria-labelledby="sent-title" class="space-y-3 rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm">
+            <h2 id="sent-title" class="text-lg font-medium text-slate-900">{{ reminder.get_tone_display }} reminder of {{ invoice.reference }}</h2>
+            <p class="text-slate-600">{% if reminder.email.sent_at %}Sent <time datetime="{{ reminder.email.sent_at|date:'c' }}">{{ reminder.email.sent_at|date:"M j, Y H:i T" }}</time>{% else %}Queued <time datetime="{{ reminder.email.created_at|date:'c' }}">{{ reminder.email.created_at|date:"M j, Y H:i T" }}</time>{% endif %}</p>
+            <dl class="space-y-3">
+                <div><dt class="text-slate-500">Recipients</dt><dd class="font-medium text-slate-900">{{ reminder.email.recipients|join:", " }}</dd></div>
+                <div><dt class="text-slate-500">Subject</dt><dd class="font-medium text-slate-900">{{ reminder.subject }}</dd></div>
+                <div><dt class="text-slate-500">Message</dt><dd class="whitespace-pre-line text-slate-700">{{ reminder.body }}</dd></div>
+            </dl>
+        </section>
+    {% else %}
+        <section aria-labelledby="review-title" class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 id="review-title" class="text-lg font-medium text-slate-900">Review the reminder</h2>
+            <p class="text-sm text-slate-700">Tone chosen by the assistant: <strong>{{ reminder.get_tone_display }}</strong>. It chases invoice <a href="{% url 'web:invoice_detail' invoice.pk %}" class="text-indigo-700 hover:underline">{{ invoice.reference }}</a>.</p>
+            <p role="status" class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">This text was written by the assistant. Read it and check it before sending: nothing is sent until you click Send reminder.</p>
+            <form method="post" action="{% url 'web:ai_reminder' reminder.pk %}" hx-post="{% url 'web:ai_reminder' reminder.pk %}" hx-target="#ai-reminder" hx-swap="outerHTML" class="space-y-4">
+                {% csrf_token %}
+                {% if form.non_field_errors %}
+                    <div role="alert" class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                        {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+                    </div>
+                {% endif %}
+                {% for field in form %}
+                    <div>
+                        <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-slate-700">{{ field.label }}</label>{{ field }}
+                        {% if field.name == "recipients" %}<p class="mt-1 text-sm text-slate-500">Separate addresses with commas.</p>{% endif %}
+                        {% for error in field.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+                    </div>
+                {% endfor %}
+                <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Send reminder</button>
+            </form>
+        </section>
+    {% endif %}
+</div>
