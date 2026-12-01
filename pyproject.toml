@@ -16,7 +16,7 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "redis>=8.2.0",
-    "remitmatch==0.1.0a5",
+    "remitmatch==0.1.0a6",
     "weasyprint>=70.0",
 ]
 
