@@ -31,6 +31,7 @@ urlpatterns = [
     path("invoices/<uuid:pk>/payment/", actions.invoice_payment, name="invoice_payment"),
     path("invoices/<uuid:pk>/pdf/", views.invoice_pdf, name="invoice_pdf"),
     path("ai/draft/", ai.ai_draft, name="ai_draft"),
+    path("ai/draft/confirm/", ai.ai_draft_confirm, name="ai_draft_confirm"),
     path("bank/", bank.bank_accounts, name="bank_accounts"),
     path("bank/new/", bank.bank_account_new, name="bank_account_new"),
     path("bank/review/", review.review_queue, name="review_queue"),

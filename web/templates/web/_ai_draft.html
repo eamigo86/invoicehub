@@ -36,6 +36,23 @@
                 </div>
             {% endif %}
             <p class="text-sm text-slate-600">This is only a proposal. Confirming creates a draft invoice, which is never issued or sent until you do it.</p>
+            {% if customers %}
+                <form method="post" action="{% url 'web:ai_draft_confirm' %}" hx-post="{% url 'web:ai_draft_confirm' %}" hx-target="#ai-draft" hx-swap="outerHTML" class="space-y-4">
+                    {% csrf_token %}
+                    {% if confirm.non_field_errors %}
+                        <div role="alert" class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                            {% for error in confirm.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+                        </div>
+                    {% endif %}
+                    <div>
+                        <label for="{{ confirm.customer.id_for_label }}" class="block text-sm font-medium text-slate-700">Customer</label>{{ confirm.customer }}
+                        {% for error in confirm.customer.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
+                    </div>
+                    <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Create draft</button>
+                </form>
+            {% else %}
+                <p class="text-sm text-slate-700">You have no customers yet. <a href="{% url 'web:customer_new' %}" class="text-indigo-700 hover:underline">Create a customer</a> first.</p>
+            {% endif %}
         </section>
     {% else %}
         <form method="post" action="{% url 'web:ai_draft' %}" hx-post="{% url 'web:ai_draft' %}" hx-target="#ai-draft" hx-swap="outerHTML" class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">

@@ -725,3 +725,32 @@ class AiDraftForm(forms.Form):
             }
         ),
     )
+
+
+class AiConfirmForm(forms.Form):
+    """The customer an AI draft is invoiced to.
+
+    The choices come from the customers the member may read, so the id of a customer of
+    another tenant is an invalid choice.
+    """
+
+    customer: "forms.ModelChoiceField[Customer]" = forms.ModelChoiceField(
+        queryset=None, empty_label="Pick a customer"
+    )
+
+    def __init__(
+        self,
+        data: Any,
+        customers: QuerySet[Customer],
+        initial: dict[str, Any] | None = None,
+    ) -> None:
+        """Bind the posted data and limit the customer choices.
+
+        Args:
+            data: Posted data, or None for an unbound form.
+            customers: Customers the member may read.
+            initial: Values to show when the form is not bound.
+        """
+        super().__init__(data, initial=initial)
+        self.fields["customer"].queryset = customers  # type: ignore[attr-defined]
+        self.fields["customer"].widget.attrs["class"] = CONTROL
