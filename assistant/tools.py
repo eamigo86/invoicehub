@@ -29,6 +29,7 @@ from billing.services import (
     list_overdue_invoices,
     list_products,
     list_tax_rates,
+    payment_behavior,
     save_draft,
 )
 from core.models import Currency
@@ -147,6 +148,16 @@ class BilledTotalsArguments(ToolArguments):
         if self.issued_to < self.issued_from:
             raise ValueError("issued_to must not be before issued_from")
         return self
+
+
+class PaymentBehaviorArguments(ToolArguments):
+    """Arguments of payment_behavior.
+
+    Attributes:
+        customer_id: Only this customer, or every customer when absent.
+    """
+
+    customer_id: int | None = Field(default=None, gt=0)
 
 
 class LineArguments(ToolArguments):
@@ -438,6 +449,32 @@ def _billed_totals(principal: Principal, args: BilledTotalsArguments) -> dict[st
     }
 
 
+def _payment_behavior(principal: Principal, args: PaymentBehaviorArguments) -> dict[str, Any]:
+    """Describe how each customer pays its invoices.
+
+    Args:
+        principal: Acting principal.
+        args: Validated arguments.
+
+    Returns:
+        One row per customer with the paid, late and overdue counts and their references.
+    """
+    return {
+        "customers": [
+            {
+                "customer": {"id": row.customer_id, "name": row.customer_name},
+                "paid": row.paid,
+                "paid_late": row.paid_late,
+                "average_days_late": row.average_days_late,
+                "overdue": row.overdue,
+                "late_references": list(row.late_references),
+                "overdue_references": list(row.overdue_references),
+            }
+            for row in payment_behavior(principal, args.customer_id)
+        ]
+    }
+
+
 def _resolve_line(principal: Principal, args: LineArguments) -> DraftLine:
     """Turn the line the assistant gave into a service line, finding its product and taxes.
 
@@ -586,6 +623,15 @@ TOOLS: dict[str, Tool] = {
             "about how much was billed in a period.",
             BilledTotalsArguments,
             _billed_totals,
+        ),
+        Tool(
+            "payment_behavior",
+            "Describe how each customer pays: the invoices paid in full, how many of them were "
+            "paid after the due date and by how many days on average, and how many are overdue "
+            "now, with the references of the late and overdue invoices. Use it for questions "
+            "about who pays late or on time.",
+            PaymentBehaviorArguments,
+            _payment_behavior,
         ),
         Tool(
             "create_draft_invoice",

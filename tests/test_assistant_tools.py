@@ -19,6 +19,7 @@ from tenancy.models import Membership, Tenant
 from tenancy.permissions import ROLE_PERMISSIONS, Permission, Principal
 from tests.test_billed_totals import invoice_on
 from tests.test_overdue_invoices import ten_days_later  # noqa: F401
+from tests.test_payment_behavior import pay_on
 from tests.test_payments import issued_invoice, pay
 from tests.test_reconciliation_apply import EXACT, due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
@@ -242,6 +243,7 @@ def test_list_overdue_keeps_the_first_rows_up_to_the_limit(
         ("get_invoice", {"invoice_id": str(uuid.uuid4())}),
         ("list_overdue", {}),
         ("billed_totals", {"issued_from": "2026-01-01", "issued_to": "2026-12-31"}),
+        ("payment_behavior", {}),
     ],
 )
 def test_the_read_tools_require_invoices_read(
@@ -729,3 +731,29 @@ def test_billed_totals_filters_by_customer_and_refuses_a_reversed_period(
     reversed_period = {"issued_from": "2026-12-31", "issued_to": "2026-10-01"}
     with pytest.raises(ToolError, match="issued_to must not be before issued_from"):
         call_tool(writer, "billed_totals", reversed_period)
+
+
+def test_payment_behavior_returns_a_row_per_customer(writer: Principal, customer: Customer) -> None:
+    """Each row has the customer, the paid and late counts, the days late and the references.
+
+    Args:
+        writer: Principal allowed to write.
+        customer: Customer of the tenant.
+    """
+    late = invoice_on(writer, customer, 1000, date(2026, 3, 2), due=date(2026, 4, 1))
+    pay_on(writer, late, 1000, date(2026, 4, 11))
+    assert call_tool(writer, "payment_behavior", {}) == {
+        "customers": [
+            {
+                "customer": {"id": customer.pk, "name": customer.name},
+                "paid": 1,
+                "paid_late": 1,
+                "average_days_late": 10,
+                "overdue": 0,
+                "late_references": [late.reference],
+                "overdue_references": [],
+            }
+        ]
+    }
+    other = {"customer_id": customer.pk + 1}
+    assert call_tool(writer, "payment_behavior", other) == {"customers": []}

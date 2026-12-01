@@ -18,7 +18,7 @@ from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.conftest import active_without_transaction
 from tests.test_assistant_llm import FakeTransport, reply
-from tests.test_payments import issued_invoice, make_tenant
+from tests.test_payments import issued_invoice, make_tenant, pay
 from tests.test_reconciliation_apply import due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
 from tests.test_reconciliation_import import make_account
@@ -149,6 +149,25 @@ def test_b_does_not_add_up_the_invoices_of_a(tenants: tuple[Tenant, Tenant]) -> 
         assert call_tool(owner_of(b), "billed_totals", period)["totals"] == []
         mine = call_tool(owner_of(b), "billed_totals", {**period, "customer_id": customer.pk})
         assert mine["totals"] == []
+
+
+def test_b_does_not_see_how_the_customers_of_a_pay(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, payment_behavior has no row of A, even for A's customer id, while A has its row.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        customer = Customer.objects.create(name="Acme")
+        invoice = issued_invoice(owner_of(a), customer)
+        pay(owner_of(a), [(invoice, invoice.total)])
+        found = call_tool(owner_of(a), "payment_behavior", {})
+        assert [row["customer"]["name"] for row in found["customers"]] == ["Acme"]
+    with tenant_context(b.pk):
+        assert call_tool(owner_of(b), "payment_behavior", {}) == {"customers": []}
+        mine = call_tool(owner_of(b), "payment_behavior", {"customer_id": customer.pk})
+        assert mine == {"customers": []}
 
 
 LINE = {"description": "x", "quantity": "1", "unit_price_cents": 1}
