@@ -1,25 +1,33 @@
-"""Views that draft an invoice from free text with the assistant. They only call the services."""
+"""Views that use the assistant: drafting an invoice from free text and answering questions.
+
+They only call the services.
+"""
 
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 from pydantic import ValidationError
 
 from assistant.drafts import DraftInvoice, draft_from_text
 from assistant.llm import BudgetExceeded, LLMError, OpenRouterClient
+from assistant.questions import answer_question, citations
 from assistant.services import budget_spent
 from assistant.tools import ToolError, call_tool
 from billing.models import Customer
-from billing.services import list_customers
-from tenancy.permissions import Principal
+from billing.services import list_customers, list_invoices
+from tenancy.models import Tenant
+from tenancy.permissions import Permission, Principal, has_permission, request_principal
 from web.editor import _go
-from web.forms import AiConfirmForm, AiDraftForm
+from web.forms import AiAskForm, AiConfirmForm, AiDraftForm
 from web.views import _is_htmx, _writer, tenant_required
 
 NOT_SET_UP = "AI drafting is not set up. Ask an administrator to configure OPENROUTER_API_KEY."
@@ -28,6 +36,12 @@ BUDGET_SPENT = (
     "everything else works as usual."
 )
 FAILED = "The assistant could not draft this invoice. Try again, or create the draft by hand."
+ASK_NOT_SET_UP = "AI answers are not set up. Ask an administrator to configure OPENROUTER_API_KEY."
+ASK_BUDGET_SPENT = (
+    "This month's AI budget is spent. AI answers are back next month; "
+    "everything else works as usual."
+)
+ASK_FAILED = "The assistant could not answer this question. Try again, or ask it another way."
 
 
 def _render(request: HttpRequest, status: int = 200, **context: Any) -> HttpResponse:
@@ -199,3 +213,113 @@ def ai_draft_confirm(request: HttpRequest) -> HttpResponse:
     del request.session["ai_draft"]
     messages.success(request, "The AI draft was saved. Review it before issuing.")
     return _go(request, reverse("web:invoice_detail", args=[result["id"]]))
+
+
+def _ask(request: HttpRequest, status: int = 200, **context: Any) -> HttpResponse:
+    """Render the question page, as a fragment for HTMX or as a page otherwise.
+
+    Args:
+        request: Current request.
+        status: HTTP status of the response.
+        **context: Template context: a notice, a form, the question and the answer.
+
+    Returns:
+        The response.
+    """
+    template = "web/_ai_ask.html" if _is_htmx(request) else "web/ai_ask.html"
+    return render(request, template, context, status=status)
+
+
+def _reader(request: HttpRequest) -> Principal:
+    """Return the principal of a request that may read invoicing data.
+
+    Args:
+        request: Current request.
+
+    Returns:
+        The principal.
+
+    Raises:
+        PermissionDenied: When the member may not read invoices.
+    """
+    principal = request_principal(request)
+    if principal is None or not has_permission(principal, Permission.INVOICES_READ):
+        raise PermissionDenied
+    return principal
+
+
+def _linked(principal: Principal, answer: str) -> list[tuple[str, str]]:
+    """Split an answer into plain text and links to the invoices it cites.
+
+    A cited reference becomes a link only when an invoice of the active tenant has it; an
+    unknown reference stays plain text.
+
+    Args:
+        principal: Acting principal, whose read service finds the invoices.
+        answer: Answer of the model.
+
+    Returns:
+        Pairs of a text and the address it links to, empty for plain text.
+    """
+    spans = citations(answer)
+    wanted = {answer[start:end] for start, end in spans}
+    rows = list_invoices(principal).filter(reference__in=wanted).values_list("reference", "pk")
+    known = dict(rows)
+    parts: list[tuple[str, str]] = []
+    position = 0
+    for start, end in spans:
+        pk = known.get(answer[start:end])
+        if pk is not None:
+            url = reverse("web:invoice_detail", args=[pk])
+            parts += [(answer[position:start], ""), (answer[start:end], url)]
+            position = end
+    return [*parts, (answer[position:], "")]
+
+
+@transaction.non_atomic_requests
+@tenant_required
+@require_http_methods(["GET", "POST"])
+def ai_ask(request: HttpRequest) -> HttpResponse:
+    """Answer a question about the business from read-only tool calls.
+
+    The view opts out of the request transaction because the model client keeps its usage
+    rows in transactions of its own and refuses to run inside another. Every read of tenant
+    data therefore opens an explicit atomic block here. Questions are single turn.
+
+    Args:
+        request: Current request of a member who may read invoices.
+
+    Returns:
+        The form, the answer with its citations, or a notice when the assistant is unavailable.
+    """
+    principal = _reader(request)
+    if not settings.OPENROUTER_API_KEY:
+        return _ask(request, notice=ASK_NOT_SET_UP)
+    with transaction.atomic():
+        spent = budget_spent()
+        zone = ZoneInfo(Tenant.objects.get(pk=principal.tenant_id).timezone)
+    if spent:
+        return _ask(request, notice=ASK_BUDGET_SPENT)
+    if request.method == "GET":
+        return _ask(request, form=AiAskForm())
+    form = AiAskForm(request.POST)
+    if not form.is_valid():
+        return _ask(request, 422, form=form)
+    question = form.cleaned_data["question"]
+    try:
+        answer = answer_question(
+            question,
+            OpenRouterClient(principal),
+            today=timezone.localdate(timezone=zone),
+            model=settings.LLM_CAPABLE_MODEL,
+        )
+    except BudgetExceeded:
+        return _ask(request, notice=ASK_BUDGET_SPENT)
+    except LLMError:
+        answer = ""
+    if not answer.strip():
+        form.add_error(None, ASK_FAILED)
+        return _ask(request, 422, form=form)
+    with transaction.atomic():
+        parts = _linked(principal, answer)
+    return _ask(request, form=AiAskForm(), question=question, parts=parts)

@@ -727,6 +727,22 @@ class AiDraftForm(forms.Form):
     )
 
 
+class AiAskForm(forms.Form):
+    """A question about the business for the assistant to answer from the data."""
+
+    question = forms.CharField(
+        label="Ask about your business",
+        max_length=1000,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 3,
+                "class": CONTROL,
+                "placeholder": "How much did I bill Acme this quarter?",
+            }
+        ),
+    )
+
+
 class AiConfirmForm(forms.Form):
     """The customer an AI draft is invoiced to.
 
