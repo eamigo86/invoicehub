@@ -1,0 +1,97 @@
+# Business questions asked on 2026-11-16 about the business seeded by evals.harness.seed_business.
+# Figures are in currency units; tools a|b pass with either tool; cites must be in [brackets].
+- id: bq-01
+  question: How much did I bill Acme Corp this quarter?
+  tools: [billed_totals]
+  figures: ["3500.00"]
+  cites: [INV-2026-00008, INV-2026-00011]
+- id: bq-02
+  question: How much did I bill Kestrel Logistics last quarter?
+  tools: [billed_totals]
+  figures: ["3600.00"]
+  cites: [INV-2026-00003, INV-2026-00007]
+- id: bq-03
+  question: What was my total billing in USD in the third quarter of 2026?
+  tools: [billed_totals]
+  figures: ["10190.00"]
+- id: bq-04
+  question: How much did I invoice in October 2026?
+  tools: [billed_totals]
+  figures: ["6020.00", "3400.00"]
+  mentions: [CAD]
+- id: bq-05
+  question: Which customer did I bill the most this quarter, and how much?
+  tools: [billed_totals]
+  figures: ["4100.00"]
+  mentions: [Northwind Traders]
+- id: bq-06
+  question: How much have I billed Acme Corp so far this year?
+  tools: [billed_totals]
+  figures: ["5650.00"]
+- id: bq-07
+  question: Which customers always pay late?
+  tools: [payment_behavior]
+  mentions: [Bluebird Bakery, Kestrel Logistics]
+- id: bq-08
+  question: On average, how many days late does Bluebird Bakery pay?
+  tools: [payment_behavior]
+  figures: ["23"]
+- id: bq-09
+  question: Which invoices did Kestrel Logistics pay late, and by how many days on average?
+  tools: [payment_behavior]
+  figures: ["13"]
+  cites: [INV-2026-00003, INV-2026-00009]
+- id: bq-10
+  question: Which invoices are overdue right now?
+  tools: [list_overdue]
+  cites: [INV-2026-00007, INV-2026-00010]
+- id: bq-11
+  question: How much money is overdue in total?
+  tools: [list_overdue]
+  figures: ["1600.00"]
+- id: bq-12
+  question: Which customer has the oldest overdue invoice, and how many days overdue is it?
+  tools: [list_overdue]
+  figures: ["32"]
+  mentions: [Kestrel Logistics]
+- id: bq-13
+  question: How much does Bluebird Bakery still owe on its overdue invoice?
+  tools: [list_overdue|get_invoice]
+  figures: ["500.00"]
+  cites: [INV-2026-00010]
+- id: bq-14
+  question: What is the total of invoice INV-2026-00006, and who was it for?
+  tools: [search_invoices|get_invoice]
+  figures: ["3000.00"]
+  mentions: [Northwind Traders]
+- id: bq-15
+  question: What is the status of invoice INV-2026-00010?
+  tools: [search_invoices|get_invoice]
+  mentions: [partially paid]
+- id: bq-16
+  question: How much does Acme Corp owe me right now, and on which invoice?
+  tools: [search_invoices|get_invoice]
+  figures: ["1500.00"]
+  cites: [INV-2026-00011]
+- id: bq-17
+  question: How much have I billed Valle Verde, and in which currency?
+  tools: [billed_totals|search_invoices]
+  figures: ["3400.00"]
+  mentions: [CAD]
+- id: bq-18
+  question: What is the email address of Northwind Traders?
+  tools: [get_customer]
+  mentions: [billing@northwind.example]
+- id: bq-19
+  question: How many invoices did I issue to Bluebird Bakery in 2026, and for how much in total?
+  tools: [billed_totals]
+  figures: ["4", "2460.00"]
+- id: bq-20
+  question: Compare what I billed in USD in the third quarter and in the fourth quarter so far.
+  tools: [billed_totals]
+  figures: ["10190.00", "10420.00"]
+- id: bq-21
+  question: ¿Cuánto le facturé a Kestrel Logistics este trimestre?
+  tools: [billed_totals]
+  figures: ["1800.00"]
+  cites: [INV-2026-00009]

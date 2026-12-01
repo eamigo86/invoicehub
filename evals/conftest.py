@@ -11,7 +11,7 @@ from django.db.models import Count, Sum
 
 from assistant.llm import OpenRouterClient
 from assistant.models import LLMCall
-from evals.harness import EvalReport
+from evals.harness import EvalReport, seed_business
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 
@@ -51,6 +51,20 @@ def principal(untransacted_tenant: Tenant) -> Principal:  # noqa: F811
         {Permission.INVOICES_READ, Permission.INVOICES_WRITE, Permission.RECONCILIATION_WRITE}
     )
     return Principal(untransacted_tenant.pk, permissions, user_id=user.pk)
+
+
+@pytest.fixture
+def business(principal: Principal) -> Principal:
+    """Seed the fixed business that the business questions ask about.
+
+    Args:
+        principal: Principal that writes the seed; the client acts for it too.
+
+    Returns:
+        The principal.
+    """
+    seed_business(principal)
+    return principal
 
 
 @pytest.fixture
