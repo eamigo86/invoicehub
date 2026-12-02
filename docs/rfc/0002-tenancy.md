@@ -11,7 +11,7 @@ An isolation bug (a customer seeing another's invoices) is the worst possible fa
 ## Design
 
 1. **Base model.** Every business model inherits from `TenantModel` (FK `tenant`, composite index `(tenant_id, ...)` and a manager that filters by the current tenant).
-2. **Current tenant.** A middleware resolves the tenant from the session (UI) or the token (API, MCP) and stores it in a `contextvars.ContextVar`. Celery tasks receive the `tenant_id` as an argument and set it at startup.
+2. **Current tenant.** A middleware resolves the tenant from the session (UI) or the token (GraphQL API) and stores it in a `contextvars.ContextVar`. The MCP server runs outside Django's request cycle, so it authenticates the token on every tool call and sets the token's tenant for that call. Celery tasks receive the `tenant_id` as an argument and set it at startup.
 3. **Row-Level Security.** When the transaction is opened, `SET LOCAL app.tenant_id = '<id>'` is executed. Each table has the policy `USING (tenant_id = current_setting('app.tenant_id')::uuid)`. The app connects with a role without `BYPASSRLS`; migrations use a different role.
 4. **Uniqueness.** Unique constraints always include `tenant_id` (e.g. `(tenant_id, series_id, number)`).
 5. **Isolation tests.** A parameterized suite creates two tenants and verifies, for every model, GraphQL query, view and AI tool, that tenant A can neither read nor modify anything of B. It is mandatory in CI.

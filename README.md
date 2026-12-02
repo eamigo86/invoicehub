@@ -38,7 +38,7 @@ publishes: to run the demo on another port, set it first, for example `WEB_PORT=
 | Billing | Invoices and credit notes with gap-free numbering, PDFs, email delivery, configurable sales tax rates | Done |
 | Reconciliation | CSV bank statements matched to invoices with [remitmatch](docs/rfc/0001-remitmatch.md), with a review queue for ambiguous matches | Done |
 | Integrations | GraphQL API for integrators (django-graphex) and an MCP server for agents | Done |
-| AI assistant | Drafts invoices and reminders, answers questions about the business, explains ambiguous matches, suggests a product and tax rates while typing a line; cost, latency and error rate per use case in the admin; evals in CI | Planned |
+| AI assistant | Drafts invoices and reminders, answers questions about the business, explains ambiguous matches, suggests a product and tax rates while typing a line; cost, latency and error rate per use case in the admin; evals in CI | Done |
 
 ## Architecture
 
