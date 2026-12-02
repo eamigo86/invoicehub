@@ -49,6 +49,7 @@ from billing.models import (
     PaymentAllocation,
     Product,
     ProductTaxRate,
+    Reminder,
     TaxRate,
 )
 from tenancy.context import require_current_tenant_id
@@ -436,6 +437,21 @@ def list_invoice_emails(principal: Principal | None) -> QuerySet[InvoiceEmail]:
     """
     require_permission(principal, Permission.INVOICES_READ)
     return InvoiceEmail.objects.all()
+
+
+def list_reminders(principal: Principal | None) -> QuerySet[Reminder]:
+    """Return the payment reminders of the current tenant, newest first.
+
+    Row-Level Security and the tenant manager scope the rows; this adds the permission check.
+
+    Args:
+        principal: Acting principal, who needs invoices:read or PermissionDenied is raised.
+
+    Returns:
+        A queryset of the reminders of the current tenant.
+    """
+    require_permission(principal, Permission.INVOICES_READ)
+    return Reminder.objects.all()
 
 
 def list_tax_rates(principal: Principal | None) -> QuerySet[TaxRate]:
@@ -1441,3 +1457,64 @@ def send_invoice(
 
     transaction.on_commit(lambda: send_invoice_email.delay(str(request.tenant_id), str(request.pk)))
     return request
+
+
+def _reminder_state(reminder: Reminder) -> dict[str, str]:
+    """Pick the fields of a reminder that a user may edit.
+
+    Args:
+        reminder: Reminder to read.
+
+    Returns:
+        The tone, subject and body.
+    """
+    return {"tone": reminder.tone, "subject": reminder.subject, "body": reminder.body}
+
+
+def save_reminder(principal: Principal | None, reminder: Reminder) -> Reminder:
+    """Draft a reminder for an overdue invoice, or edit a draft that was not sent.
+
+    A new reminder is accepted only for an invoice that list_overdue_invoices returns. When
+    editing, only the tone, subject and body change; the stored invoice and email are kept.
+
+    Args:
+        principal: Acting principal, who needs invoices:write or PermissionDenied is raised.
+        reminder: Reminder to persist.
+
+    Returns:
+        The saved reminder.
+
+    Raises:
+        ValidationError: When a new reminder is not for an overdue invoice or a value is invalid.
+        InvalidTransition: When the reminder was already sent.
+    """
+    require_permission(principal, Permission.INVOICES_WRITE)
+    with transaction.atomic():
+        stored: Reminder | None = (
+            Reminder.objects.select_for_update().filter(pk=reminder.pk).first()
+        )
+        if stored is None:
+            if not list_overdue_invoices(principal).filter(pk=reminder.invoice_id).exists():
+                raise ValidationError("a reminder needs an overdue invoice")
+            _clean(reminder)
+            reminder.save()
+            record_event(
+                principal,
+                "reminder.drafted",
+                "reminder",
+                reminder.pk,
+                after={"invoice_id": str(reminder.invoice_id), **_reminder_state(reminder)},
+            )
+            return reminder
+        if stored.email_id is not None:
+            raise InvalidTransition("a sent reminder cannot be edited")
+        before = _reminder_state(stored)
+        stored.tone, stored.subject, stored.body = reminder.tone, reminder.subject, reminder.body
+        after = _reminder_state(stored)
+        if before != after:
+            _clean(stored)
+            stored.save()
+            record_event(
+                principal, "reminder.updated", "reminder", stored.pk, before=before, after=after
+            )
+        return stored
