@@ -7,6 +7,7 @@ from django.db import transaction
 from pydantic import BaseModel, Field
 
 from assistant.llm import LLMClient, delimit
+from assistant.models import LLMCall
 from billing.models import Product, TaxRate
 from billing.pdf import format_basis_points
 from billing.services import list_products, list_tax_rates
@@ -104,7 +105,12 @@ def suggest_for_line(principal: Principal, text: str, llm: LLMClient) -> Suggest
             "content": delimit("line_text", text) + "\n" + delimit("catalogue", catalogue),
         },
     ]
-    answer = llm.complete_structured(messages, LineSuggestion, model=settings.LLM_CHEAP_MODEL)
+    answer = llm.complete_structured(
+        messages,
+        LineSuggestion,
+        model=settings.LLM_CHEAP_MODEL,
+        use_case=LLMCall.UseCase.SUGGESTION,
+    )
     product = next((p for p in products if p.pk == answer.product_id), None)
     by_id = {r.pk: r for r in rates}
     chosen = tuple(by_id[i] for i in dict.fromkeys(answer.tax_rate_ids) if i in by_id)

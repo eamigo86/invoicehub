@@ -21,6 +21,8 @@ class LLMCall(TenantModel):
         currency: Currency of the cost.
         latency_ms: Duration of the request in milliseconds.
         outcome: Whether the answer was usable, did not match the schema, or the call failed.
+        use_case: The feature that made the call; unknown for calls recorded before use cases
+            were.
         created_at: When the call was recorded.
     """
 
@@ -31,6 +33,17 @@ class LLMCall(TenantModel):
         INVALID = "invalid"
         ERROR = "error"
 
+    class UseCase(models.TextChoices):
+        """The feature a call served."""
+
+        UNKNOWN = "unknown", "Unknown"
+        DRAFT = "invoice_draft", "Invoice draft"
+        QUESTION = "question", "Business question"
+        EXPLANATION = "match_explanation", "Match explanation"
+        REMINDER = "reminder", "Dunning reminder"
+        SUGGESTION = "line_suggestion", "Line suggestion"
+        EVAL = "eval", "Eval run"
+
     model = models.CharField(max_length=200)
     prompt_tokens = models.PositiveIntegerField(default=0)
     completion_tokens = models.PositiveIntegerField(default=0)
@@ -38,6 +51,7 @@ class LLMCall(TenantModel):
     currency = models.CharField(max_length=3, choices=Currency, default=Currency.USD)
     latency_ms = models.PositiveIntegerField()
     outcome = models.CharField(max_length=10, choices=Outcome)
+    use_case = models.CharField(max_length=20, choices=UseCase, default=UseCase.UNKNOWN)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

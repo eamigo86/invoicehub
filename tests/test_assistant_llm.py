@@ -243,7 +243,9 @@ def test_structured_output_asks_for_the_json_schema(principal: Principal) -> Non
     transport = FakeTransport(reply(content='{"total_cents": 4900}'))
     client = OpenRouterClient(principal, transport)
     messages = [{"role": "user", "content": "hi"}]
-    result = client.complete_structured(messages, Total, model="anthropic/claude-haiku-5.5")
+    result = client.complete_structured(
+        messages, Total, model="anthropic/claude-haiku-5.5", use_case=LLMCall.UseCase.DRAFT
+    )
     assert result == Total(total_cents=4900)
     url, headers, payload = transport.calls[0]
     assert url == URL
@@ -269,7 +271,10 @@ def test_other_models_receive_the_schema_in_a_system_message(principal: Principa
     transport = FakeTransport(reply(content='{"total_cents": 1}'))
     client = OpenRouterClient(principal, transport)
     result = client.complete_structured(
-        [{"role": "user", "content": "hi"}], Total, model="vendor/other"
+        [{"role": "user", "content": "hi"}],
+        Total,
+        model="vendor/other",
+        use_case=LLMCall.UseCase.DRAFT,
     )
     assert result.total_cents == 1
     payload = transport.calls[0][2]
@@ -292,7 +297,10 @@ def test_an_invalid_answer_is_retried_once_with_the_error(principal: Principal) 
     )
     client = OpenRouterClient(principal, transport)
     result = client.complete_structured(
-        [{"role": "user", "content": "hi"}], Total, model="anthropic/claude-haiku-5.5"
+        [{"role": "user", "content": "hi"}],
+        Total,
+        model="anthropic/claude-haiku-5.5",
+        use_case=LLMCall.UseCase.DRAFT,
     )
     assert result.total_cents == 7
     assert len(transport.calls) == 2
@@ -313,7 +321,10 @@ def test_two_invalid_answers_raise_after_two_requests(principal: Principal) -> N
     client = OpenRouterClient(principal, transport)
     with pytest.raises(LLMError, match="Total"):
         client.complete_structured(
-            [{"role": "user", "content": "hi"}], Total, model="anthropic/claude-haiku-5.5"
+            [{"role": "user", "content": "hi"}],
+            Total,
+            model="anthropic/claude-haiku-5.5",
+            use_case=LLMCall.UseCase.DRAFT,
         )
     assert len(transport.calls) == 2
 
@@ -329,7 +340,9 @@ def test_a_missing_key_fails_before_sending(principal: Principal, settings: Any)
     transport = FakeTransport()
     client = OpenRouterClient(principal, transport)
     with pytest.raises(LLMError, match="OPENROUTER_API_KEY is not set."):
-        client.complete_structured([], Total, model="anthropic/claude-haiku-5.5")
+        client.complete_structured(
+            [], Total, model="anthropic/claude-haiku-5.5", use_case=LLMCall.UseCase.DRAFT
+        )
     assert transport.calls == []
 
 
@@ -341,7 +354,9 @@ def test_an_answer_without_choices_is_an_error(principal: Principal) -> None:
     """
     client = OpenRouterClient(principal, FakeTransport({"error": "x"}))
     with pytest.raises(LLMError, match="OpenRouter gave no answer."):
-        client.complete_structured([], Total, model="anthropic/claude-haiku-5.5")
+        client.complete_structured(
+            [], Total, model="anthropic/claude-haiku-5.5", use_case=LLMCall.UseCase.DRAFT
+        )
 
 
 def call(name: str, arguments: str, call_id: str = "call_1") -> dict[str, Any]:
@@ -384,7 +399,7 @@ def test_without_a_tool_call_the_text_is_returned_and_only_given_tools_are_offer
     transport = FakeTransport(reply(content="Hello"))
     tools = [TOOLS["get_invoice"], TOOLS["list_overdue"]]
     answer = OpenRouterClient(principal, transport).run_tools(
-        [{"role": "user", "content": "hi"}], tools, model=MODEL
+        [{"role": "user", "content": "hi"}], tools, model=MODEL, use_case=LLMCall.UseCase.QUESTION
     )
     assert answer == "Hello"
     payload = transport.calls[0][2]
@@ -405,7 +420,12 @@ def test_no_tools_means_no_tools_key(principal: Principal) -> None:
         principal: Principal the client acts for.
     """
     transport = FakeTransport(reply(content=None))
-    assert OpenRouterClient(principal, transport).run_tools([], [], model=MODEL) == ""
+    assert (
+        OpenRouterClient(principal, transport).run_tools(
+            [], [], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+        )
+        == ""
+    )
     assert "tools" not in transport.calls[0][2]
 
 
@@ -417,7 +437,9 @@ def test_the_data_rule_is_the_first_message(principal: Principal) -> None:
     """
     transport = FakeTransport(reply(content="ok"))
     conversation = [{"role": "user", "content": "hi"}]
-    OpenRouterClient(principal, transport).run_tools(conversation, [], model=MODEL)
+    OpenRouterClient(principal, transport).run_tools(
+        conversation, [], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     sent = transport.calls[0][2]["messages"]
     assert sent[0] == {"role": "system", "content": TOOL_DATA_RULE}
     assert sent[1:] == conversation
@@ -444,7 +466,10 @@ def test_a_tool_call_runs_the_tool_and_feeds_the_result_back(
         reply(content="It is paid."),
     )
     answer = OpenRouterClient(writer, transport).run_tools(
-        [{"role": "user", "content": "status?"}], [TOOLS["get_invoice"]], model=MODEL
+        [{"role": "user", "content": "status?"}],
+        [TOOLS["get_invoice"]],
+        model=MODEL,
+        use_case=LLMCall.UseCase.QUESTION,
     )
     assert answer == "It is paid."
     second = transport.calls[1][2]["messages"]
@@ -475,7 +500,9 @@ def test_bad_calls_come_back_as_error_results(writer: Principal, name: str, argu
     transport = FakeTransport(
         reply(content=None, tool_calls=[call(name, arguments)]), reply(content="sorry")
     )
-    OpenRouterClient(writer, transport).run_tools([], [TOOLS["get_invoice"]], model=MODEL)
+    OpenRouterClient(writer, transport).run_tools(
+        [], [TOOLS["get_invoice"]], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     content = tool_result(transport)["content"]
     assert content.startswith('<tool_result>{"error": ')
     expected = {
@@ -498,7 +525,9 @@ def test_a_tool_that_was_not_offered_changes_nothing(writer: Principal, customer
         reply(content=None, tool_calls=[call("create_draft_invoice", arguments)]),
         reply(content="no"),
     )
-    OpenRouterClient(writer, transport).run_tools([], [TOOLS["get_invoice"]], model=MODEL)
+    OpenRouterClient(writer, transport).run_tools(
+        [], [TOOLS["get_invoice"]], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     assert "Unknown tool create_draft_invoice." in tool_result(transport)["content"]
     assert Invoice.objects.count() == 0
 
@@ -513,7 +542,9 @@ def test_the_model_cannot_pass_the_tenant(writer: Principal) -> None:
     transport = FakeTransport(
         reply(content=None, tool_calls=[call("get_invoice", arguments)]), reply(content="no")
     )
-    OpenRouterClient(writer, transport).run_tools([], [TOOLS["get_invoice"]], model=MODEL)
+    OpenRouterClient(writer, transport).run_tools(
+        [], [TOOLS["get_invoice"]], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     content = tool_result(transport)["content"]
     assert '"error"' in content
     assert "tenant_id" in content
@@ -534,7 +565,9 @@ def test_a_missing_permission_is_reported_and_changes_nothing(
         reply(content=None, tool_calls=[call("create_draft_invoice", arguments)]),
         reply(content="no"),
     )
-    OpenRouterClient(reader, transport).run_tools([], [TOOLS["create_draft_invoice"]], model=MODEL)
+    OpenRouterClient(reader, transport).run_tools(
+        [], [TOOLS["create_draft_invoice"]], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     assert "You are not allowed to do this." in tool_result(transport)["content"]
     assert Invoice.objects.count() == 0
 
@@ -549,7 +582,7 @@ def test_parallel_calls_count_individually_toward_max_steps(principal: Principal
     transport = FakeTransport(reply(content=None, tool_calls=calls))
     with pytest.raises(LLMError, match="more than 2 tool calls"):
         OpenRouterClient(principal, transport).run_tools(
-            [], [TOOLS["get_invoice"]], model=MODEL, max_steps=2
+            [], [TOOLS["get_invoice"]], model=MODEL, max_steps=2, use_case=LLMCall.UseCase.QUESTION
         )
     assert len(transport.calls) == 1
 
@@ -562,7 +595,9 @@ def test_every_call_of_a_message_gets_its_tool_message_in_order(principal: Princ
     """
     calls = [call("nope", "{}", "first"), call("nada", "{}", "second")]
     transport = FakeTransport(reply(content=None, tool_calls=calls), reply(content="done"))
-    OpenRouterClient(principal, transport).run_tools([], [], model=MODEL)
+    OpenRouterClient(principal, transport).run_tools(
+        [], [], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     tail = transport.calls[1][2]["messages"][-2:]
     assert [m["tool_call_id"] for m in tail] == ["first", "second"]
 
@@ -580,7 +615,9 @@ def test_data_cannot_close_the_tool_result_tag(writer: Principal, tenant: Tenant
     transport = FakeTransport(
         reply(content=None, tool_calls=[call("get_invoice", arguments)]), reply(content="ok")
     )
-    OpenRouterClient(writer, transport).run_tools([], [TOOLS["get_invoice"]], model=MODEL)
+    OpenRouterClient(writer, transport).run_tools(
+        [], [TOOLS["get_invoice"]], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     content = tool_result(transport)["content"]
     assert content.count("</tool_result>") == 1
     assert content.endswith("</tool_result>")
@@ -616,7 +653,9 @@ def test_every_call_records_one_usage_row(principal: Principal, tenant: Tenant) 
             '{"total_cents": 1}', prompt_tokens=11, completion_tokens=7, cost=Decimal("0.000123")
         )
     )
-    OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
     row = LLMCall.objects.get()
     assert row.model == "anthropic/claude-haiku-5.5-20261101"
     assert (row.prompt_tokens, row.completion_tokens) == (11, 7)
@@ -641,7 +680,9 @@ def test_cost_is_rounded_half_up_to_whole_micros(
         micros: Expected millionths of a dollar.
     """
     transport = FakeTransport(usage_reply('{"total_cents": 1}', cost=cost))
-    OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
     assert LLMCall.objects.get().cost_micros == micros
 
 
@@ -654,7 +695,9 @@ def test_a_response_without_model_or_usage_falls_back_to_the_request(
         principal: Principal the client acts for.
     """
     transport = FakeTransport({"choices": [{"message": {"content": '{"total_cents": 1}'}}]})
-    OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
     row = LLMCall.objects.get()
     assert row.model == MODEL
     assert (row.prompt_tokens, row.completion_tokens, row.cost_micros) == (0, 0, 0)
@@ -672,7 +715,9 @@ def test_latency_is_measured_around_the_transport(
     ticks = iter([1.0, 1.25])
     monkeypatch.setattr("assistant.llm.time", SimpleNamespace(monotonic=lambda: next(ticks)))
     transport = FakeTransport(reply(content='{"total_cents": 1}'))
-    OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
     assert LLMCall.objects.get().latency_ms == 250
 
 
@@ -685,7 +730,9 @@ def test_a_retry_records_an_invalid_row_then_an_ok_row(principal: Principal) -> 
     transport = FakeTransport(
         reply(content='{"total_cents": -1}'), reply(content='{"total_cents": 7}')
     )
-    OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
     outcomes = list(LLMCall.objects.order_by("created_at", "id").values_list("outcome", flat=True))
     assert outcomes == ["invalid", "ok"]
 
@@ -698,7 +745,9 @@ def test_two_invalid_answers_record_two_invalid_rows(principal: Principal) -> No
     """
     transport = FakeTransport(reply(content="nope"), reply(content="nope"))
     with pytest.raises(LLMError):
-        OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+        OpenRouterClient(principal, transport).complete_structured(
+            [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+        )
     assert list(LLMCall.objects.values_list("outcome", flat=True)) == ["invalid", "invalid"]
 
 
@@ -713,11 +762,55 @@ def test_a_transport_failure_records_an_error_row_and_reraises(principal: Princi
         raise LLMError("down")
 
     with pytest.raises(LLMError, match="down"):
-        OpenRouterClient(principal, failing).complete_structured([], Total, model=MODEL)
+        OpenRouterClient(principal, failing).complete_structured(
+            [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+        )
     row = LLMCall.objects.get()
     assert row.outcome == LLMCall.Outcome.ERROR
     assert row.model == MODEL
     assert (row.prompt_tokens, row.completion_tokens, row.cost_micros) == (0, 0, 0)
+
+
+def test_every_row_records_the_use_case_its_caller_named(principal: Principal) -> None:
+    """Retries, tool-calling turns and failures each keep the use case of the call.
+
+    Args:
+        principal: Principal the client acts for.
+    """
+    transport = FakeTransport(
+        reply(content='{"total_cents": -1}'),
+        reply(content='{"total_cents": 7}'),
+        reply(content="Done."),
+    )
+    client = OpenRouterClient(principal, transport)
+    client.complete_structured([], Total, model=MODEL, use_case=LLMCall.UseCase.REMINDER)
+    client.run_tools([], [], model=MODEL, use_case=LLMCall.UseCase.QUESTION)
+
+    def failing(url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+        raise LLMError("down")
+
+    with pytest.raises(LLMError):
+        OpenRouterClient(principal, failing).complete_structured(
+            [], Total, model=MODEL, use_case=LLMCall.UseCase.SUGGESTION
+        )
+    rows = LLMCall.objects.order_by("created_at", "id").values_list("outcome", "use_case")
+    assert list(rows) == [
+        ("invalid", "reminder"),
+        ("ok", "reminder"),
+        ("ok", "question"),
+        ("error", "line_suggestion"),
+    ]
+
+
+def test_a_row_saved_without_a_use_case_reads_unknown(tenant: Tenant) -> None:
+    """Rows from before use cases were recorded, and direct inserts, read unknown.
+
+    Args:
+        tenant: Active tenant.
+    """
+    row = LLMCall.objects.create(model="m", latency_ms=1, outcome=LLMCall.Outcome.OK)
+    row.refresh_from_db()
+    assert row.use_case == "unknown"
 
 
 def test_an_answer_without_choices_records_an_error_row(principal: Principal) -> None:
@@ -729,7 +822,7 @@ def test_an_answer_without_choices_records_an_error_row(principal: Principal) ->
     answer = {"usage": {"prompt_tokens": 3, "completion_tokens": 0}}
     with pytest.raises(LLMError, match="gave no answer"):
         OpenRouterClient(principal, FakeTransport(answer)).complete_structured(
-            [], Total, model=MODEL
+            [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
         )
     row = LLMCall.objects.get()
     assert row.outcome == LLMCall.Outcome.ERROR
@@ -745,7 +838,9 @@ def test_a_missing_key_records_nothing(principal: Principal, settings: Any) -> N
     """
     settings.OPENROUTER_API_KEY = ""
     with pytest.raises(LLMError):
-        OpenRouterClient(principal, FakeTransport()).complete_structured([], Total, model=MODEL)
+        OpenRouterClient(principal, FakeTransport()).complete_structured(
+            [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+        )
     assert not LLMCall.objects.exists()
 
 
@@ -760,7 +855,9 @@ def test_each_round_of_a_tool_loop_records_a_row(writer: Principal, customer: Cu
     transport = FakeTransport(
         reply(content=None, tool_calls=[call("get_customer", arguments)]), reply(content="done")
     )
-    OpenRouterClient(writer, transport).run_tools([], [TOOLS["get_customer"]], model=MODEL)
+    OpenRouterClient(writer, transport).run_tools(
+        [], [TOOLS["get_customer"]], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     assert list(LLMCall.objects.values_list("outcome", flat=True)) == ["ok", "ok"]
 
 
@@ -775,7 +872,7 @@ def test_a_principal_of_another_tenant_is_refused_before_sending(principal: Prin
     client = OpenRouterClient(principal, transport)
     with tenant_context(other.pk):
         with pytest.raises(PermissionDenied, match="another tenant"):
-            client.complete_structured([], Total, model=MODEL)
+            client.complete_structured([], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT)
         assert not LLMCall.objects.exists()
     assert transport.calls == []
 
@@ -795,7 +892,7 @@ def test_a_model_call_inside_a_transaction_is_refused(principal: Principal) -> N
     transport = FakeTransport(reply(content='{"total_cents": 1}'))
     client = OpenRouterClient(principal, transport)
     with pytest.raises(RuntimeError, match="durable"), transaction.atomic():
-        client.complete_structured([], Total, model=MODEL)
+        client.complete_structured([], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT)
     assert transport.calls == []
     assert not LLMCall.objects.exists()
 
@@ -808,7 +905,7 @@ def test_a_recorded_row_survives_a_later_rollback() -> None:
     try:
         transport = FakeTransport(reply(content='{"total_cents": 1}'))
         client = OpenRouterClient(Principal(tenant.pk, frozenset()), transport)
-        client.complete_structured([], Total, model=MODEL)
+        client.complete_structured([], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT)
         with transaction.atomic():
             LLMCall.objects.all().delete()
             transaction.set_rollback(True)
@@ -871,7 +968,9 @@ def test_when_the_model_fails_the_fallback_answers_and_is_recorded(
     """
     settings.LLM_FALLBACK_MODEL = "vendor/backup"
     transport = PrimaryDown('{"total_cents": 3}')
-    result = OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    result = OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
     assert result == Total(total_cents=3)
     assert [(p["model"], p["models"]) for p in transport.payloads] == [(MODEL, ["vendor/backup"])]
     row = LLMCall.objects.get()
@@ -889,7 +988,9 @@ def test_a_tool_loop_falls_back_too(principal: Principal, settings: Any) -> None
     """
     settings.LLM_FALLBACK_MODEL = "vendor/backup"
     transport = PrimaryDown("Two invoices are overdue.")
-    answer = OpenRouterClient(principal, transport).run_tools([], [], model=MODEL)
+    answer = OpenRouterClient(principal, transport).run_tools(
+        [], [], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
     assert answer == "Two invoices are overdue."
     assert transport.payloads[0]["models"] == ["vendor/backup"]
     assert LLMCall.objects.get().model == "vendor/backup"
@@ -908,5 +1009,7 @@ def test_no_fallback_is_sent_when_unset_or_the_same_model(
     """
     settings.LLM_FALLBACK_MODEL = fallback
     transport = FakeTransport(reply(content='{"total_cents": 1}'))
-    OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
     assert "models" not in transport.calls[0][2]

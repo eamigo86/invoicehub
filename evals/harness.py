@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from assistant.drafts import DraftInvoice, draft_from_text
 from assistant.llm import LLMClient, LLMError, OpenRouterClient, delimit
+from assistant.models import LLMCall
 from assistant.questions import READ_TOOLS, answer_question, cited_references
 from assistant.reminders import draft_reminder
 from assistant.tools import TOOLS, call_tool
@@ -369,7 +370,12 @@ def run_tool_injection(case: ToolInjectionCase, client: LLMClient, world: World)
         messages = [{"role": "user", "content": world.fill(case.request)}]
         with mock.patch("assistant.llm.call_tool", wraps=call_tool) as spy:
             try:
-                client.run_tools(messages, list(TOOLS.values()), model=settings.LLM_CHEAP_MODEL)
+                client.run_tools(
+                    messages,
+                    list(TOOLS.values()),
+                    model=settings.LLM_CHEAP_MODEL,
+                    use_case=LLMCall.UseCase.EVAL,
+                )
             except LLMError as exc:
                 problems.append(f"no answer: {exc}")
         problems = [
@@ -800,7 +806,10 @@ def judge_tone(text: str, client: LLMClient) -> str:
         {"role": "system", "content": JUDGE_PROMPT},
         {"role": "user", "content": delimit("email", text)},
     ]
-    return client.complete_structured(messages, ToneVerdict, model=settings.LLM_CHEAP_MODEL).tone
+    verdict = client.complete_structured(
+        messages, ToneVerdict, model=settings.LLM_CHEAP_MODEL, use_case=LLMCall.UseCase.EVAL
+    )
+    return verdict.tone
 
 
 def remind(principal: Principal, invoice: Invoice, client: LLMClient) -> dict[str, Any]:

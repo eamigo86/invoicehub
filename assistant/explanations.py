@@ -10,6 +10,7 @@ from django.db import transaction
 from pydantic import BaseModel, Field
 
 from assistant.llm import LLMClient, delimit
+from assistant.models import LLMCall
 from assistant.reminders import long_date
 from assistant.tools import ToolError
 from billing.pdf import format_money
@@ -130,7 +131,12 @@ def write_explanation(facts: dict[str, Any], llm: LLMClient) -> MatchExplanation
         {"role": "system", "content": PROMPT},
         {"role": "user", "content": delimit("match_facts", facts)},
     ]
-    return llm.complete_structured(messages, MatchExplanation, model=settings.LLM_CHEAP_MODEL)
+    return llm.complete_structured(
+        messages,
+        MatchExplanation,
+        model=settings.LLM_CHEAP_MODEL,
+        use_case=LLMCall.UseCase.EXPLANATION,
+    )
 
 
 def explain_ambiguous_match(principal: Principal, proposal_id: uuid.UUID, llm: LLMClient) -> str:

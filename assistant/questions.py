@@ -4,6 +4,7 @@ import re
 from datetime import date
 
 from assistant.llm import LLMClient
+from assistant.models import LLMCall
 from assistant.tools import TOOLS
 
 READ_TOOLS = (
@@ -52,7 +53,8 @@ def answer_question(question: str, llm: LLMClient, *, today: date, model: str) -
         },
         {"role": "user", "content": question},
     ]
-    return llm.run_tools(messages, [TOOLS[name] for name in READ_TOOLS], model=model)
+    tools = [TOOLS[name] for name in READ_TOOLS]
+    return llm.run_tools(messages, tools, model=model, use_case=LLMCall.UseCase.QUESTION)
 
 
 def citations(answer: str) -> list[tuple[int, int]]:

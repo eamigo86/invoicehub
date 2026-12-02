@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from assistant.llm import OpenRouterClient
+from assistant.models import LLMCall
 from assistant.questions import READ_TOOLS, answer_question, cited_references
 from assistant.tools import TOOLS
 from billing.models import Customer, Invoice
@@ -56,6 +57,7 @@ def test_the_question_goes_with_the_date_to_the_given_model_and_only_read_tools(
     client = OpenRouterClient(writer, transport)
     answer = answer_question(QUESTION, client, today=TODAY, model="vendor/capable")
     assert answer == "You billed USD 10.00 [INV-2026-00001]."
+    assert LLMCall.objects.get().use_case == LLMCall.UseCase.QUESTION
     payload = transport.calls[0][2]
     assert payload["model"] == "vendor/capable"
     assert [spec["function"]["name"] for spec in payload["tools"]] == list(READ_TOOLS)

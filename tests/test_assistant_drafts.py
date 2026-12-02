@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from assistant.drafts import DraftInvoice, DraftLine, draft_from_text
 from assistant.llm import Message, OpenRouterClient, T, delimit
+from assistant.models import LLMCall
 from assistant.tools import Tool
 from tenancy.models import Tenant
 from tenancy.permissions import Principal
@@ -43,23 +44,34 @@ class FakeClient:
         self.messages: list[Message] = []
         self.schema: type[Any] | None = None
         self.model = ""
+        self.use_case = ""
 
-    def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
+    def complete_structured(
+        self, messages: list[Message], schema: type[T], *, model: str, use_case: LLMCall.UseCase
+    ) -> T:
         """Record the request and answer with the canned draft.
 
         Args:
             messages: Chat messages given.
             schema: Schema asked for.
             model: Model asked for.
+            use_case: Use case named.
 
         Returns:
             The canned draft validated as the schema.
         """
         self.messages, self.schema, self.model = messages, schema, model
+        self.use_case = use_case
         return schema.model_validate(CANNED.model_dump())
 
     def run_tools(
-        self, messages: list[Message], tools: list[Tool], *, model: str, max_steps: int = 6
+        self,
+        messages: list[Message],
+        tools: list[Tool],
+        *,
+        model: str,
+        use_case: LLMCall.UseCase,
+        max_steps: int = 6,
     ) -> str:
         """Refuse: drafting never runs tools.
 
@@ -67,6 +79,7 @@ class FakeClient:
             messages: Conversation so far.
             tools: Tools offered.
             model: Model asked for.
+            use_case: Use case named.
             max_steps: Bound on tool calls.
 
         Raises:
@@ -87,6 +100,7 @@ def test_the_text_is_sent_as_delimited_data_to_the_cheap_model(settings: Any) ->
     assert draft == CANNED
     assert client.schema is DraftInvoice
     assert client.model == settings.LLM_CHEAP_MODEL
+    assert client.use_case == LLMCall.UseCase.DRAFT
     system, user = client.messages
     assert system["role"] == "system"
     assert "<user_text>" in system["content"]

@@ -9,6 +9,7 @@ from django.db import transaction
 from pydantic import BaseModel, Field
 
 from assistant.llm import LLMClient, delimit
+from assistant.models import LLMCall
 from assistant.tools import ToolError, call_tool
 from billing.models import Reminder
 from billing.pdf import format_money
@@ -122,7 +123,9 @@ def write_reminder(facts: dict[str, Any], llm: LLMClient) -> ReminderDraft:
         {"role": "system", "content": PROMPT},
         {"role": "user", "content": delimit("reminder_facts", facts)},
     ]
-    return llm.complete_structured(messages, ReminderDraft, model=settings.LLM_CHEAP_MODEL)
+    return llm.complete_structured(
+        messages, ReminderDraft, model=settings.LLM_CHEAP_MODEL, use_case=LLMCall.UseCase.REMINDER
+    )
 
 
 def draft_reminder(principal: Principal, invoice_id: uuid.UUID, llm: LLMClient) -> dict[str, Any]:
