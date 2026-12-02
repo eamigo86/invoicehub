@@ -1,0 +1,15 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+<form method="get" class="flex gap-2 items-center mb-4">
+  <label for="month" class="font-semibold">Month (UTC)</label>
+  <input type="month" id="month" name="month" value="{{ month }}" class="border border-base-200 rounded-default px-3 py-2">
+  <button type="submit" class="bg-primary-600 text-white font-semibold px-4 py-2 rounded-default">Show</button>
+</form>
+{% if table.rows %}
+  {% include "unfold/components/table.html" with table=table striped=1 %}
+{% else %}
+  <p>No model calls in this month.</p>
+{% endif %}
+<p class="mt-4 text-sm">The error rate counts calls that failed or gave no answer. Invalid answers did not match the schema and were retried, so they are shown apart.</p>
+{% endblock %}
