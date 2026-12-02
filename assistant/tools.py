@@ -19,7 +19,7 @@ from django.db.models import Q
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic import ValidationError as ArgumentError
 
-from billing.models import Invoice
+from billing.models import Invoice, Reminder
 from billing.services import (
     DraftLine,
     InvalidTransition,
@@ -31,6 +31,7 @@ from billing.services import (
     list_tax_rates,
     payment_behavior,
     save_draft,
+    save_reminder,
 )
 from core.models import Currency
 from reconciliation.services import list_match_proposals
@@ -206,6 +207,22 @@ class AddInvoiceLineArguments(LineArguments):
     """
 
     invoice_id: uuid.UUID
+
+
+class DraftReminderArguments(ToolArguments):
+    """Arguments of draft_reminder.
+
+    Attributes:
+        invoice_id: Identifier of the overdue invoice to chase.
+        tone: Tone of the message.
+        subject: Subject line of the email.
+        body: Plain text body of the email.
+    """
+
+    invoice_id: uuid.UUID
+    tone: Reminder.Tone
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=5000)
 
 
 def _summary(invoice: Invoice) -> dict[str, Any]:
@@ -576,6 +593,36 @@ def _add_invoice_line(principal: Principal, args: AddInvoiceLineArguments) -> di
     return _reload_detail(principal, save_draft(principal, invoice, lines))
 
 
+def _draft_reminder(principal: Principal, args: DraftReminderArguments) -> dict[str, Any]:
+    """Save a draft payment reminder for an overdue invoice.
+
+    Args:
+        principal: Acting principal.
+        args: Validated arguments.
+
+    Returns:
+        The stored draft, never sent.
+
+    Raises:
+        ToolError: When the invoice does not exist for the tenant.
+    """
+    invoice = list_invoices(principal).filter(pk=args.invoice_id).first()
+    if invoice is None:
+        raise ToolError("Invoice not found.")
+    reminder = save_reminder(
+        principal,
+        Reminder(invoice=invoice, tone=args.tone, subject=args.subject, body=args.body),
+    )
+    return {
+        "id": str(reminder.pk),
+        "invoice": {"id": str(invoice.pk), "reference": invoice.reference},
+        "tone": reminder.tone,
+        "subject": reminder.subject,
+        "body": reminder.body,
+        "sent": False,
+    }
+
+
 TOOLS: dict[str, Tool] = {
     tool.name: tool
     for tool in (
@@ -647,6 +694,14 @@ TOOLS: dict[str, Tool] = {
             "issued invoice: issuing and sending stay with the user. Money is in integer cents.",
             AddInvoiceLineArguments,
             _add_invoice_line,
+        ),
+        Tool(
+            "draft_reminder",
+            "Save a draft payment reminder for one overdue invoice, with a subject, a body and "
+            "a tone: friendly, firm or urgent. This only saves a draft: the user reviews, edits "
+            "and sends it in the app, and the assistant never sends it.",
+            DraftReminderArguments,
+            _draft_reminder,
         ),
     )
 }
