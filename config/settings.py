@@ -41,9 +41,14 @@ OPENROUTER_BASE_URL: str = env("OPENROUTER_BASE_URL", default="https://openroute
 OPENROUTER_API_KEY: str = env("OPENROUTER_API_KEY", default="")
 LLM_CHEAP_MODEL: str = env("LLM_CHEAP_MODEL", default="anthropic/claude-haiku-5.5")
 LLM_CAPABLE_MODEL: str = env("LLM_CAPABLE_MODEL", default="anthropic/claude-sonnet-5.5")
+# OpenRouter answers from this model, within the same request, when the chosen one fails. Another
+# vendor, with tools and structured outputs; empty turns the fallback off.
+LLM_FALLBACK_MODEL: str = env("LLM_FALLBACK_MODEL", default="google/gemini-3.8-flash")
 # Models asked for JSON-schema output; any other model receives the schema in a system message.
+# The fallback gets the request of the chosen model, so it has to support JSON-schema output too.
 LLM_STRUCTURED_OUTPUT_MODELS: list[str] = env.list(
-    "LLM_STRUCTURED_OUTPUT_MODELS", default=[LLM_CHEAP_MODEL, LLM_CAPABLE_MODEL]
+    "LLM_STRUCTURED_OUTPUT_MODELS",
+    default=[LLM_CHEAP_MODEL, LLM_CAPABLE_MODEL, LLM_FALLBACK_MODEL],
 )
 # Monthly caps in millionths of a dollar, like LLMCall.cost_micros. Once this month's (UTC) spend
 # reaches either cap, model calls are refused; the global cap protects the public demo.

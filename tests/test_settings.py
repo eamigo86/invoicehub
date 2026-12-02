@@ -14,7 +14,8 @@ DUMP = (
     "'user_model': settings.AUTH_USER_MODEL, 'mailers': settings.MAILERS, "
     "'graphiql': settings.GRAPHIQL_TOKEN, 'static': settings.STATICFILES_DIRS, "
     "'llm': [settings.OPENROUTER_BASE_URL, settings.OPENROUTER_API_KEY, settings.LLM_CHEAP_MODEL, "
-    "settings.LLM_CAPABLE_MODEL, settings.LLM_STRUCTURED_OUTPUT_MODELS], "
+    "settings.LLM_CAPABLE_MODEL, settings.LLM_STRUCTURED_OUTPUT_MODELS, "
+    "settings.LLM_FALLBACK_MODEL], "
     "'budget': [settings.LLM_TENANT_MONTHLY_BUDGET_MICROS, "
     "settings.LLM_GLOBAL_MONTHLY_BUDGET_MICROS]}, default=str))"
 )
@@ -86,15 +87,16 @@ def test_graphiql_token_comes_from_the_environment() -> None:
     assert json.loads(result.stdout)["graphiql"] == "ih_demo"
 
 
-def test_llm_settings_default_to_no_key_and_the_two_models() -> None:
-    """Without a key LLM calls fail clearly; both default models get JSON-schema output."""
+def test_llm_settings_default_to_no_key_two_models_and_a_fallback() -> None:
+    """Without a key LLM calls fail clearly; both models and the fallback get JSON-schema output."""
     result = run_settings({"SECRET_KEY": "k", "DATABASE_URL": "postgres://u:p@h:1/d"})
     assert result.returncode == 0, result.stderr
-    base_url, key, cheap, capable, structured = json.loads(result.stdout)["llm"]
+    base_url, key, cheap, capable, structured, fallback = json.loads(result.stdout)["llm"]
     assert base_url == "https://openrouter.ai/api/v1"
     assert key == ""
     assert (cheap, capable) == ("anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5")
-    assert structured == [cheap, capable]
+    assert fallback == "google/gemini-3.8-flash"
+    assert structured == [cheap, capable, fallback]
 
 
 def test_llm_budgets_default_to_five_and_fifty_dollars() -> None:
@@ -119,7 +121,7 @@ def test_llm_budgets_come_from_the_environment() -> None:
 
 
 def test_llm_settings_come_from_the_environment() -> None:
-    """The endpoint, key, models and the structured-output list are read from the environment."""
+    """The endpoint, key, models, structured-output list and fallback come from the environment."""
     result = run_settings(
         {
             "SECRET_KEY": "k",
@@ -129,6 +131,7 @@ def test_llm_settings_come_from_the_environment() -> None:
             "LLM_CHEAP_MODEL": "vendor/small",
             "LLM_CAPABLE_MODEL": "vendor/large",
             "LLM_STRUCTURED_OUTPUT_MODELS": "vendor/a,vendor/b",
+            "LLM_FALLBACK_MODEL": "vendor/backup",
         }
     )
     assert result.returncode == 0, result.stderr
@@ -139,6 +142,7 @@ def test_llm_settings_come_from_the_environment() -> None:
         "vendor/small",
         "vendor/large",
         ["vendor/a", "vendor/b"],
+        "vendor/backup",
     ]
 
 

@@ -16,7 +16,7 @@ from django.db import transaction
 from pydantic import BaseModel, Field
 
 from assistant.llm import TOOL_DATA_RULE, LLMError, OpenRouterClient, delimit, post_json
-from assistant.models import LLMCall
+from assistant.models import LLMCall, MonthlySpend
 from assistant.tools import TOOLS
 from billing.models import Customer, Invoice
 from tenancy.context import current_tenant_id, tenant_context
@@ -816,3 +816,97 @@ def test_a_recorded_row_survives_a_later_rollback() -> None:
             assert LLMCall.objects.count() == 1
     finally:
         current_tenant_id.reset(token)
+
+
+class PrimaryDown:
+    """Transport that answers like OpenRouter when the requested model is down.
+
+    OpenRouter tries the models listed in the request, in order, within the same request, and
+    names the model that answered in the response.
+    """
+
+    def __init__(self, content: str) -> None:
+        """Keep the answer the fallback model gives.
+
+        Args:
+            content: Text of the answer.
+        """
+        self.content = content
+        self.payloads: list[dict[str, Any]] = []
+
+    def __call__(
+        self, url: str, headers: dict[str, str], payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Fail without a fallback, otherwise answer from the first fallback model.
+
+        Args:
+            url: Address posted to.
+            headers: Request headers.
+            payload: Request body.
+
+        Returns:
+            The answer of the first fallback model, with its usage and cost.
+
+        Raises:
+            LLMError: When the request lists no fallback model.
+        """
+        self.payloads.append(copy.deepcopy(payload))
+        if not payload.get("models"):
+            raise LLMError("OpenRouter answered with status 502: model down")
+        return {
+            "model": payload["models"][0],
+            "choices": [{"message": {"role": "assistant", "content": self.content}}],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 4, "cost": Decimal("0.000042")},
+        }
+
+
+def test_when_the_model_fails_the_fallback_answers_and_is_recorded(
+    principal: Principal, settings: Any
+) -> None:
+    """One request names the fallback; its row and the spend are those of the model that answered.
+
+    Args:
+        principal: Principal the client acts for.
+        settings: pytest-django settings fixture.
+    """
+    settings.LLM_FALLBACK_MODEL = "vendor/backup"
+    transport = PrimaryDown('{"total_cents": 3}')
+    result = OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    assert result == Total(total_cents=3)
+    assert [(p["model"], p["models"]) for p in transport.payloads] == [(MODEL, ["vendor/backup"])]
+    row = LLMCall.objects.get()
+    assert (row.model, row.outcome) == ("vendor/backup", LLMCall.Outcome.OK)
+    assert (row.prompt_tokens, row.completion_tokens, row.cost_micros) == (9, 4, 42)
+    assert MonthlySpend.objects.get().cost_micros == 42
+
+
+def test_a_tool_loop_falls_back_too(principal: Principal, settings: Any) -> None:
+    """Tool-calling requests carry the fallback as well.
+
+    Args:
+        principal: Principal the client acts for.
+        settings: pytest-django settings fixture.
+    """
+    settings.LLM_FALLBACK_MODEL = "vendor/backup"
+    transport = PrimaryDown("Two invoices are overdue.")
+    answer = OpenRouterClient(principal, transport).run_tools([], [], model=MODEL)
+    assert answer == "Two invoices are overdue."
+    assert transport.payloads[0]["models"] == ["vendor/backup"]
+    assert LLMCall.objects.get().model == "vendor/backup"
+
+
+@pytest.mark.parametrize("fallback", ["", MODEL])
+def test_no_fallback_is_sent_when_unset_or_the_same_model(
+    principal: Principal, settings: Any, fallback: str
+) -> None:
+    """An empty fallback turns it off, and a model never falls back to itself.
+
+    Args:
+        principal: Principal the client acts for.
+        settings: pytest-django settings fixture.
+        fallback: Configured fallback model.
+    """
+    settings.LLM_FALLBACK_MODEL = fallback
+    transport = FakeTransport(reply(content='{"total_cents": 1}'))
+    OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    assert "models" not in transport.calls[0][2]
