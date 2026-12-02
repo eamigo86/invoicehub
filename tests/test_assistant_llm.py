@@ -13,6 +13,10 @@ from typing import Any
 import pytest
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import SpanKind, StatusCode
 from pydantic import BaseModel, Field
 
 from assistant.llm import TOOL_DATA_RULE, LLMError, OpenRouterClient, delimit, post_json
@@ -1013,3 +1017,223 @@ def test_no_fallback_is_sent_when_unset_or_the_same_model(
         [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
     )
     assert "models" not in transport.calls[0][2]
+
+
+@pytest.fixture
+def spans(monkeypatch: pytest.MonkeyPatch) -> InMemorySpanExporter:
+    """Send the spans of the client to memory instead of the global tracer.
+
+    Args:
+        monkeypatch: pytest fixture that puts the module tracer back afterwards.
+
+    Returns:
+        The exporter that holds the finished spans.
+    """
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr("assistant.llm.tracer", provider.get_tracer("tests"))
+    return exporter
+
+
+def test_a_request_is_a_client_span_with_the_gen_ai_and_usage_attributes(
+    principal: Principal, tenant: Tenant, spans: InMemorySpanExporter
+) -> None:
+    """The span names the operation and model and carries exactly what the usage row holds.
+
+    Args:
+        principal: Principal the client acts for.
+        tenant: Active tenant.
+        spans: Exporter of the spans.
+    """
+    transport = FakeTransport(
+        usage_reply(
+            '{"total_cents": 1}', prompt_tokens=11, completion_tokens=7, cost=Decimal("0.000123")
+        )
+    )
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
+    (span,) = spans.get_finished_spans()
+    assert span.name == f"chat {MODEL}"
+    assert span.kind == SpanKind.CLIENT
+    assert span.status.status_code == StatusCode.UNSET
+    assert dict(span.attributes or {}) == {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "openrouter",
+        "gen_ai.request.model": MODEL,
+        "gen_ai.response.model": "anthropic/claude-haiku-5.5-20261101",
+        "gen_ai.usage.input_tokens": 11,
+        "gen_ai.usage.output_tokens": 7,
+        "invoicehub.llm.cost_micros": 123,
+        "invoicehub.llm.latency_ms": LLMCall.objects.get().latency_ms,
+        "invoicehub.llm.outcome": "ok",
+        "invoicehub.llm.use_case": "invoice_draft",
+        "invoicehub.tenant.id": str(tenant.pk),
+    }
+
+
+def test_a_span_answered_by_the_fallback_names_both_models(
+    principal: Principal, settings: Any, spans: InMemorySpanExporter
+) -> None:
+    """The requested model and the fallback that answered are told apart.
+
+    Args:
+        principal: Principal the client acts for.
+        settings: pytest-django settings fixture.
+        spans: Exporter of the spans.
+    """
+    settings.LLM_FALLBACK_MODEL = "vendor/backup"
+    OpenRouterClient(principal, PrimaryDown('{"total_cents": 3}')).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
+    (span,) = spans.get_finished_spans()
+    attributes = span.attributes or {}
+    assert attributes["gen_ai.request.model"] == MODEL
+    assert attributes["gen_ai.response.model"] == "vendor/backup"
+
+
+def test_each_request_of_a_tool_loop_is_its_own_span(
+    writer: Principal, customer: Customer, spans: InMemorySpanExporter
+) -> None:
+    """A tool call and the final answer are two requests, so two spans.
+
+    Args:
+        writer: Principal allowed to read invoices.
+        customer: Customer of the tenant.
+        spans: Exporter of the spans.
+    """
+    transport = FakeTransport(
+        reply(
+            content=None,
+            tool_calls=[call("get_customer", json.dumps({"customer_id": customer.pk}))],
+        ),
+        reply(content="Done."),
+    )
+    OpenRouterClient(writer, transport).run_tools(
+        [], [TOOLS["get_customer"]], model=MODEL, use_case=LLMCall.UseCase.QUESTION
+    )
+    finished = spans.get_finished_spans()
+    assert [(span.attributes or {})["invoicehub.llm.outcome"] for span in finished] == ["ok", "ok"]
+    assert {(span.attributes or {})["invoicehub.llm.use_case"] for span in finished} == {"question"}
+
+
+def failing(url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+    """Fail like a provider error.
+
+    Args:
+        url: Address posted to.
+        headers: Request headers.
+        payload: Request body.
+
+    Raises:
+        LLMError: Always.
+    """
+    raise LLMError("OpenRouter answered with status 502: model down")
+
+
+@pytest.mark.parametrize("transport", [failing, FakeTransport({"choices": []})])
+def test_a_failed_request_is_an_error_span_with_the_exception(
+    principal: Principal, spans: InMemorySpanExporter, transport: Any
+) -> None:
+    """A provider error or an answer without a message sets the error status and records it.
+
+    Args:
+        principal: Principal the client acts for.
+        spans: Exporter of the spans.
+        transport: Transport that fails or answers with nothing.
+    """
+    with pytest.raises(LLMError):
+        OpenRouterClient(principal, transport).complete_structured(
+            [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+        )
+    (span,) = spans.get_finished_spans()
+    attributes = span.attributes or {}
+    assert span.status.status_code == StatusCode.ERROR
+    assert [event.name for event in span.events] == ["exception"]
+    assert (span.events[0].attributes or {})["exception.type"] == "assistant.llm.LLMError"
+    assert attributes["invoicehub.llm.outcome"] == "error"
+    assert "gen_ai.response.model" not in attributes
+
+
+def test_a_refused_call_sends_nothing_and_has_no_span(
+    principal: Principal, settings: Any, spans: InMemorySpanExporter
+) -> None:
+    """A call stopped before the request, like one without a key, leaves no span.
+
+    Args:
+        principal: Principal the client acts for.
+        settings: pytest-django settings fixture.
+        spans: Exporter of the spans.
+    """
+    settings.OPENROUTER_API_KEY = ""
+    with pytest.raises(LLMError):
+        OpenRouterClient(principal, FakeTransport()).complete_structured(
+            [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+        )
+    assert spans.get_finished_spans() == ()
+
+
+def test_no_span_holds_prompts_answers_tool_arguments_or_tool_results(
+    writer: Principal, spans: InMemorySpanExporter
+) -> None:
+    """Tenant data never leaves through tracing: spans carry usage, never content.
+
+    Args:
+        writer: Principal allowed to read invoices.
+        spans: Exporter of the spans.
+    """
+    named = Customer.objects.create(name="RESULT-SENTINEL")
+    client = OpenRouterClient(
+        writer,
+        FakeTransport(
+            reply(content='{"total_cents": -1, "note": "INVALID-SENTINEL"}'),
+            reply(content='{"total_cents": 1, "note": "COMPLETION-SENTINEL"}'),
+            reply(
+                content=None,
+                tool_calls=[
+                    call("search_invoices", json.dumps({"query": "ARGS-SENTINEL"}), "a"),
+                    call("get_customer", json.dumps({"customer_id": named.pk}), "b"),
+                ],
+            ),
+            reply(content="ANSWER-SENTINEL"),
+        ),
+    )
+    prompt = [{"role": "user", "content": "PROMPT-SENTINEL"}]
+    client.complete_structured(prompt, Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT)
+    answer = client.run_tools(
+        prompt,
+        [TOOLS["search_invoices"], TOOLS["get_customer"]],
+        model=MODEL,
+        use_case=LLMCall.UseCase.QUESTION,
+    )
+    assert answer == "ANSWER-SENTINEL"
+    exported = "".join(span.to_json() for span in spans.get_finished_spans())
+    assert len(spans.get_finished_spans()) == 4
+    for sentinel in ("PROMPT", "INVALID", "COMPLETION", "ARGS", "RESULT", "ANSWER"):
+        assert f"{sentinel}-SENTINEL" not in exported
+
+
+def test_an_invalid_answer_and_its_retry_are_two_spans_with_their_outcomes(
+    principal: Principal, spans: InMemorySpanExporter
+) -> None:
+    """An answer that misses the schema is an invalid span, not an error, and the retry is ok.
+
+    Args:
+        principal: Principal the client acts for.
+        spans: Exporter of the spans.
+    """
+    transport = FakeTransport(
+        reply(content='{"total_cents": -1}'), reply(content='{"total_cents": 2}')
+    )
+    OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
+    finished = spans.get_finished_spans()
+    outcomes = [(span.attributes or {})["invoicehub.llm.outcome"] for span in finished]
+    assert outcomes == ["invalid", "ok"]
+    assert [span.status.status_code for span in finished] == [StatusCode.UNSET] * 2
+    assert (
+        list(LLMCall.objects.order_by("created_at", "id").values_list("outcome", flat=True))
+        == outcomes
+    )
