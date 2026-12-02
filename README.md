@@ -37,7 +37,7 @@ publishes: to run the demo on another port, set it first, for example `WEB_PORT=
 | Accounts and roles | Email login with mandatory verification (django-allauth), owner/admin/accountant/viewer roles, hashed and revocable per-tenant API tokens with scopes | Done |
 | Billing | Invoices and credit notes with gap-free numbering, PDFs, email delivery, configurable sales tax rates | Done |
 | Reconciliation | CSV bank statements matched to invoices with [remitmatch](docs/rfc/0001-remitmatch.md), with a review queue for ambiguous matches | Done |
-| Integrations | GraphQL API for integrators (django-graphex) and an MCP server for agents | Planned |
+| Integrations | GraphQL API for integrators (django-graphex) and an MCP server for agents | Done |
 | AI assistant | Drafts invoices and reminders, answers questions about the business, explains ambiguous matches, suggests a product and tax rates while typing a line; cost, latency and error rate per use case in the admin; evals in CI | Planned |
 
 ## Architecture
@@ -127,6 +127,27 @@ the ports with environment variables or a `.env` file.
 The assistant calls models through OpenRouter. Put `OPENROUTER_API_KEY` in your environment or in
 `.env`: Compose passes it to the web and worker containers, and host-side commands read it from
 `.env`. Without it, model calls fail with an error and the rest of the app keeps working.
+
+### Connect Claude Desktop
+
+The MCP server gives an agent the assistant tools with a per-tenant API token. Create one under
+Settings → API tokens (`/settings/tokens/`) with `invoices:read`, and `invoices:write` if the agent
+may draft invoices and reminders. With the host setup below (`.env` and `uv sync`), add the server
+to Claude Desktop's `claude_desktop_config.json` and restart it:
+
+```json
+{
+  "mcpServers": {
+    "invoicehub": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/invoicehub", "run", "python", "manage.py", "mcp_server"],
+      "env": { "INVOICEHUB_API_TOKEN": "ih_..." }
+    }
+  }
+}
+```
+
+Issuing, sending and applying payments stay in the app.
 
 ### Database roles
 
