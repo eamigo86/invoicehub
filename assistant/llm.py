@@ -148,8 +148,10 @@ class OpenRouterClient:
     def _chat(self, payload: dict[str, Any]) -> tuple[Message, LLMCall]:
         """Send one chat completion request and record its usage.
 
-        The usage is saved in a durable atomic block, so Django raises RuntimeError when the
-        caller already holds a transaction.
+        The request names LLM_FALLBACK_MODEL, unless it is empty or the requested model, so
+        OpenRouter answers from it when the requested model fails. The recorded model is the
+        one that answered. The usage is saved in a durable atomic block, so Django raises
+        RuntimeError when the caller already holds a transaction.
 
         Args:
             payload: Body of the request.
@@ -173,6 +175,13 @@ class OpenRouterClient:
             spent = budget_spent()
         if spent:
             raise BudgetExceeded("This month's AI budget is spent.")
+        fallback = settings.LLM_FALLBACK_MODEL
+        if fallback not in ("", payload["model"]):
+            # OpenRouter's native fallback: when the model fails, it answers from these models
+            # in this same request and names the one that answered, which _record keeps.
+            # ponytail: TIMEOUT_SECONDS bounds both models together; add a client-side retry
+            # on the fallback if a stalled model ever uses it all up.
+            payload = {**payload, "models": [fallback]}
         started = time.monotonic()
         try:
             response = self._transport(
