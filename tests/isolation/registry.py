@@ -585,6 +585,7 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:invoice_edit",
         "web:invoice_line_add",
         "web:invoice_totals",
+        "web:invoice_line_suggest",
         "web:invoice_delete",
         "web:invoice_issue",
         "web:invoice_send",

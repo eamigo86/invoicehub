@@ -20,6 +20,7 @@ urlpatterns = [
     path("invoices/new/", editor.invoice_new, name="invoice_new"),
     path("invoices/lines/add/", editor.invoice_line_add, name="invoice_line_add"),
     path("invoices/totals/", editor.invoice_totals, name="invoice_totals"),
+    path("invoices/lines/<int:index>/suggest/", ai.ai_line_suggest, name="invoice_line_suggest"),
     path("invoices/<uuid:pk>/delete/", editor.invoice_delete, name="invoice_delete"),
     path("invoices/<uuid:pk>/edit/", editor.invoice_edit, name="invoice_edit"),
     path("invoices/<uuid:pk>/", views.invoice_detail, name="invoice_detail"),

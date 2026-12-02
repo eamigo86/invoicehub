@@ -5,7 +5,7 @@ from typing import Any
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
@@ -26,6 +26,7 @@ from tenancy.permissions import Principal
 from web.forms import (
     DraftForm,
     LineForm,
+    apply_suggestion,
     bound_lines,
     row_indexes,
     silence,
@@ -226,8 +227,14 @@ def _editor(request: HttpRequest, principal: Principal, invoice: Invoice) -> Htt
         return _render(
             request, principal, invoice, DraftForm(None, customers, initial), lines or [blank]
         )
-    header = DraftForm(request.POST, customers)
-    lines = bound_lines(request.POST, products, rates)
+    posted: QueryDict = request.POST
+    if "apply_suggestion" in posted:
+        posted = apply_suggestion(posted, request.POST["apply_suggestion"], products, rates)
+    header = DraftForm(posted, customers)
+    lines = bound_lines(posted, products, rates)
+    if "apply_suggestion" in posted:
+        silence(header, *lines)
+        return _render(request, principal, invoice, header, lines)
     if "add_line" in request.POST or "remove_line" in request.POST:
         silence(header, *lines)
         drop = request.POST.get("remove_line", "")

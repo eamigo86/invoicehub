@@ -25,6 +25,7 @@ from assistant.llm import BudgetExceeded, LLMError, OpenRouterClient
 from assistant.questions import answer_question, citations
 from assistant.reminders import draft_reminder
 from assistant.services import budget_spent
+from assistant.suggestions import suggest_for_line
 from assistant.tools import ToolError, call_tool
 from billing.models import Customer, Reminder
 from billing.services import (
@@ -40,7 +41,7 @@ from reconciliation.services import list_match_proposals
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
 from web.editor import _go
-from web.forms import AiAskForm, AiConfirmForm, AiDraftForm, ReminderForm
+from web.forms import MAX_DESCRIPTION, AiAskForm, AiConfirmForm, AiDraftForm, ReminderForm
 from web.views import _is_htmx, _writer, tenant_required
 
 NOT_SET_UP = "AI drafting is not set up. Ask an administrator to configure OPENROUTER_API_KEY."
@@ -55,6 +56,7 @@ ASK_BUDGET_SPENT = (
     "everything else works as usual."
 )
 ASK_FAILED = "The assistant could not answer this question. Try again, or ask it another way."
+SUGGEST_BUDGET_SPENT = "AI suggestions are paused: this month's AI budget is spent."
 REMINDER_NOT_SET_UP = (
     "AI reminders are not set up. Ask an administrator to configure OPENROUTER_API_KEY."
 )
@@ -353,6 +355,45 @@ def ai_ask(request: HttpRequest) -> HttpResponse:
     with transaction.atomic():
         parts = _linked(principal, answer)
     return _ask(request, form=AiAskForm(), question=question, parts=parts)
+
+
+@transaction.non_atomic_requests
+@tenant_required
+@require_POST
+def ai_line_suggest(request: HttpRequest, index: int) -> HttpResponse:
+    """Suggest a product and tax rates for the description typed in one invoice line.
+
+    The view opts out of the request transaction because the model client keeps its usage
+    rows in transactions of its own and refuses to run inside another. A suggestion changes
+    nothing and records no audit event; the user applies it from the editor, which saves
+    nothing either. The model is not asked without a key, for short text or for text longer
+    than the description field allows.
+
+    Args:
+        request: Current request of a member who may write invoices.
+        index: Number of the row, which names the posted description field.
+
+    Returns:
+        The suggestion fragment, a short notice when the budget is spent, or an empty answer
+        when there is nothing to suggest or the assistant is unavailable.
+    """
+    principal = _writer(request)
+    text = request.POST.get(f"line-{index}-description", "")
+    if not settings.OPENROUTER_API_KEY or len(text) > MAX_DESCRIPTION:
+        return HttpResponse()
+    with transaction.atomic():
+        spent = budget_spent()
+    if spent:
+        return render(request, "web/_line_suggestion.html", {"notice": SUGGEST_BUDGET_SPENT})
+    try:
+        suggestion = suggest_for_line(principal, text, OpenRouterClient(principal))
+    except BudgetExceeded:
+        return render(request, "web/_line_suggestion.html", {"notice": SUGGEST_BUDGET_SPENT})
+    except LLMError:
+        return HttpResponse()
+    if suggestion is None:
+        return HttpResponse()
+    return render(request, "web/_line_suggestion.html", {"suggestion": suggestion, "index": index})
 
 
 def _reminder_new(request: HttpRequest, status: int = 200, **context: Any) -> HttpResponse:
