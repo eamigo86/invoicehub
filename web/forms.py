@@ -12,6 +12,7 @@ from django.core.validators import validate_email
 from django.db.models import QuerySet
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
+from django.urls import reverse
 
 from billing.models import Customer, Invoice, InvoiceLine, InvoiceSeries, Product, TaxRate
 from billing.pdf import format_basis_points
@@ -22,6 +23,8 @@ from reconciliation.models import BankAccount
 from tenancy.models import Tenant
 from tenancy.permissions import TOKEN_SCOPES
 from web.templatetags.money import money
+
+MAX_DESCRIPTION = 500
 
 CONTROL = (
     "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm "
@@ -439,7 +442,7 @@ class LineForm(forms.Form):
         index: Number that identifies the row in the posted data.
     """
 
-    description = forms.CharField(max_length=500)
+    description = forms.CharField(max_length=MAX_DESCRIPTION)
     product: "forms.ModelChoiceField[Product]" = forms.ModelChoiceField(
         queryset=None, required=False
     )
@@ -487,6 +490,15 @@ class LineForm(forms.Form):
         for name, field in self.fields.items():
             if name != "tax_rates":
                 field.widget.attrs["class"] = CONTROL
+        self.fields["description"].widget.attrs.update(
+            {
+                "hx-post": reverse("web:invoice_line_suggest", args=[index]),
+                "hx-trigger": "input changed delay:800ms",
+                "hx-target": f"#line-{index}-suggestion",
+                "hx-swap": "innerHTML",
+                "hx-sync": "this:replace",
+            }
+        )
 
     def draft_line(self) -> DraftLine:
         """Convert the validated row into the line the billing services save.
@@ -564,6 +576,46 @@ def stored_lines(
         )
         shown.append(LineForm(data, index, products, rates))
     return shown
+
+
+def apply_suggestion(
+    data: QueryDict, value: str, products: QuerySet[Product], rates: QuerySet[TaxRate]
+) -> QueryDict:
+    """Copy the posted data with a suggested product and tax rates set on one row.
+
+    Only products and rates in the given querysets are used, so ids of another tenant select
+    nothing. A malformed value, or a row the page did not post, changes nothing.
+
+    Args:
+        data: Posted data.
+        value: Value of the Apply button, written as row index, product id and rate ids joined
+            by commas, separated by colons.
+        products: Products the member may read.
+        rates: Tax rates the member may read.
+
+    Returns:
+        A mutable copy of the data with the suggestion applied.
+    """
+    copy = data.copy()
+    parts = value.split(":")
+    if len(parts) != 3:
+        return copy
+    row, product, rate_ids = parts
+    ids = [pk for pk in rate_ids.split(",") if pk]
+    if not all(part.isdecimal() for part in [row, *([product] if product else []), *ids]):
+        return copy
+    if int(row) not in row_indexes(data):
+        return copy
+    prefix = f"line-{row}-"
+    if product and products.filter(pk=int(product)).exists():
+        copy[f"{prefix}product"] = product
+    known = {
+        str(pk) for pk in rates.filter(pk__in=[int(pk) for pk in ids]).values_list("pk", flat=True)
+    }
+    wanted = [pk for pk in ids if pk in known]
+    if wanted:
+        copy.setlist(f"{prefix}tax_rates", wanted)
+    return copy
 
 
 def silence(*checked: forms.Form) -> None:

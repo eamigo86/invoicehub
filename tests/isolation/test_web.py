@@ -2977,6 +2977,69 @@ def test_an_api_token_cannot_confirm_an_ai_draft(world: World, model: FakeTransp
     assert invoice_counts(world) == before
 
 
+def suggestion_catalogues(world: World) -> tuple[Product, TaxRate]:
+    """Give each tenant a product and a tax rate with distinctive names.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The product and the tax rate of B.
+    """
+    rows = []
+    for tenant, tag in ((world.a, "Alpha"), (world.b, "Zebra")):
+        with tenant_context(tenant.pk):
+            product = Product.objects.create(name=f"{tag} widget", unit_price=100)
+            rate = TaxRate.objects.create(name=f"{tag} levy", rate_bp=700)
+        rows.append((product, rate))
+    return rows[1]
+
+
+def test_a_line_suggestion_never_names_a_product_or_rate_of_b(
+    world: World, asker: FakeTransport
+) -> None:
+    """The model answers with B's ids; the suggestion drops them and shows nothing of B.
+
+    Args:
+        world: Two-tenant world.
+        asker: Transport behind the model client.
+    """
+    product_b, rate_b = suggestion_catalogues(world)
+    ids = {"product_id": product_b.pk, "tax_rate_ids": [rate_b.pk]}
+    asker.responses.append(usage_reply(json.dumps(ids)))
+    response = world.client.post(
+        "/invoices/lines/0/suggest/", {"line-0-description": "zebra widget"}, headers=HTMX
+    )
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert "Zebra" not in body
+    assert "apply_suggestion" not in body
+    assert len(asker.calls) == 1
+    sent = json.dumps(asker.calls[0][2]["messages"])
+    assert "Alpha widget" in sent
+    assert "Zebra" not in sent
+
+
+def test_applying_a_suggestion_with_ids_of_b_selects_nothing_of_b(world: World) -> None:
+    """An apply post naming B's product and rate leaves the row as typed and shows no B name.
+
+    Args:
+        world: Two-tenant world.
+    """
+    product_b, rate_b = suggestion_catalogues(world)
+    data = payload(
+        customer_of(world.a), line(0, description="zebra widget", quantity="1", price="5")
+    )
+    data["apply_suggestion"] = f"0:{product_b.pk}:{rate_b.pk}"
+    before = invoice_counts(world)
+    response = world.client.post("/invoices/new/", data, headers=HTMX)
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert "Zebra" not in body
+    assert f'name="line-0-tax_rates" value="{rate_b.pk}"' not in body
+    assert invoice_counts(world) == before
+
+
 AI_ASK = "/ai/ask/"
 
 

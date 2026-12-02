@@ -1,0 +1,4 @@
+{% load money %}{% if notice %}<p class="mt-1 text-xs text-slate-500">{{ notice }}</p>{% else %}<p class="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
+    <span>Suggested:{% if suggestion.product %} {{ suggestion.product.name }}{% endif %}{% if suggestion.product and suggestion.tax_rates %} &middot;{% endif %}{% for rate in suggestion.tax_rates %} {{ rate.name }} ({{ rate.rate_bp|percent }}){% if not forloop.last %},{% endif %}{% endfor %}</span>
+    <button type="submit" name="apply_suggestion" value="{{ index }}:{{ suggestion.product.pk|default_if_none:'' }}:{% for rate in suggestion.tax_rates %}{{ rate.pk }}{% if not forloop.last %},{% endif %}{% endfor %}" formnovalidate class="rounded-md px-2 py-1 font-medium text-indigo-700 hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-indigo-600">Apply suggestion</button>
+</p>{% endif %}

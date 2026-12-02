@@ -2,6 +2,7 @@
     <td class="min-w-48 px-3 py-2 align-top">
         <input type="hidden" name="row" value="{{ line.index }}">
         <label for="{{ line.description.id_for_label }}" class="sr-only">Description</label>{{ line.description }}
+        <div id="line-{{ line.index }}-suggestion" aria-live="polite"></div>
         {% for error in line.description.errors %}<p class="mt-1 text-sm text-red-700">{{ error }}</p>{% endfor %}
     </td>
     <td class="min-w-36 px-3 py-2 align-top">
