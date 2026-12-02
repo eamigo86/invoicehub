@@ -609,6 +609,7 @@ URL_ISOLATION_CASES: frozenset[str] = frozenset(
         "web:review_reject",
         "web:review_reassign",
         "web:review_undo",
+        "web:ai_explain_match",
         "web:settings",
         "web:tax_rates",
         "web:tax_rate_new",

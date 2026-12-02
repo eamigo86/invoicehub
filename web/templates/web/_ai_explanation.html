@@ -1,0 +1,20 @@
+<section id="ai-explanation" aria-labelledby="ai-explanation-title" class="mt-6 space-y-3">
+    <h2 id="ai-explanation-title" class="text-lg font-semibold text-slate-900">Why is this match ambiguous?</h2>
+    {% if notice %}
+        <p role="status" class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{{ notice }}</p>
+    {% elif explanation %}
+        <div class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <p class="whitespace-pre-line text-sm text-slate-800">{{ explanation }}</p>
+            <p class="mt-3 text-xs text-slate-500">Written by AI from the score breakdown. Nothing was applied: check the rows before you accept.</p>
+        </div>
+    {% else %}
+        {% if error %}
+            <div role="alert" class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"><p>{{ error }}</p></div>
+        {% endif %}
+        <form method="post" action="{% url 'web:ai_explain_match' proposal.pk %}" hx-post="{% url 'web:ai_explain_match' proposal.pk %}" hx-target="#ai-explanation" hx-swap="outerHTML" class="space-y-3">
+            {% csrf_token %}
+            <p class="text-sm text-slate-600">The assistant reads the score breakdown and says what to check. It changes nothing: applying stays your click on Accept.</p>
+            <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">Explain with AI</button>
+        </form>
+    {% endif %}
+</section>
