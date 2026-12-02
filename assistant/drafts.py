@@ -6,6 +6,7 @@ from django.conf import settings
 from pydantic import BaseModel, Field
 
 from assistant.llm import LLMClient, delimit
+from assistant.models import LLMCall
 
 
 class DraftLine(BaseModel):
@@ -57,4 +58,6 @@ def draft_from_text(text: str, llm: LLMClient) -> DraftInvoice:
         },
         {"role": "user", "content": delimit("user_text", text)},
     ]
-    return llm.complete_structured(messages, DraftInvoice, model=settings.LLM_CHEAP_MODEL)
+    return llm.complete_structured(
+        messages, DraftInvoice, model=settings.LLM_CHEAP_MODEL, use_case=LLMCall.UseCase.DRAFT
+    )

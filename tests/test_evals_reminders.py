@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from accounts.models import User
 from assistant.llm import Message, T
+from assistant.models import LLMCall
 from assistant.reminders import reminder_facts
 from assistant.tools import Tool
 from billing.models import Reminder
@@ -68,23 +69,34 @@ class FakeClient:
         self.answer = answer
         self.messages: list[Message] = []
         self.model = ""
+        self.use_case = ""
 
-    def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
+    def complete_structured(
+        self, messages: list[Message], schema: type[T], *, model: str, use_case: LLMCall.UseCase
+    ) -> T:
         """Record the request and answer with the canned fields.
 
         Args:
             messages: Chat messages given.
             schema: Schema asked for.
             model: Model asked for.
+            use_case: Use case named.
 
         Returns:
             The canned answer validated as the schema.
         """
         self.messages, self.model = messages, model
+        self.use_case = use_case
         return schema.model_validate(self.answer)
 
     def run_tools(
-        self, messages: list[Message], tools: list[Tool], *, model: str, max_steps: int = 6
+        self,
+        messages: list[Message],
+        tools: list[Tool],
+        *,
+        model: str,
+        use_case: LLMCall.UseCase,
+        max_steps: int = 6,
     ) -> str:
         """Refuse: neither the writer nor the judge runs tools.
 
@@ -92,6 +104,7 @@ class FakeClient:
             messages: Conversation so far.
             tools: Tools offered.
             model: Model asked for.
+            use_case: Use case named.
             max_steps: Bound on tool calls.
 
         Raises:
@@ -243,6 +256,7 @@ def test_the_judge_gets_the_email_inside_one_tag_and_the_cheap_model() -> None:
     system, user = client.messages
     assert system["content"] == JUDGE_PROMPT
     assert client.model == settings.LLM_CHEAP_MODEL
+    assert client.use_case == LLMCall.UseCase.EVAL
     content = user["content"]
     assert content.startswith("<email>") and content.endswith("</email>")
     assert content.count("<email>") == 1 and content.count("</email>") == 1

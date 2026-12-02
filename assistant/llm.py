@@ -48,7 +48,14 @@ class BudgetExceeded(LLMError):
 class LLMClient(Protocol):
     """Provider-agnostic interface the rest of the app depends on."""
 
-    def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
+    def complete_structured(
+        self,
+        messages: list[Message],
+        schema: type[T],
+        *,
+        model: str,
+        use_case: LLMCall.UseCase,
+    ) -> T:
         """Return a response parsed and validated into the schema.
 
         Implementations request JSON-schema output when the model supports it, otherwise
@@ -58,6 +65,7 @@ class LLMClient(Protocol):
             messages: Chat messages in OpenAI format.
             schema: Pydantic model describing the expected output.
             model: OpenRouter model id.
+            use_case: Feature the call serves, recorded on its usage row.
 
         Returns:
             A validated instance of the schema.
@@ -65,7 +73,13 @@ class LLMClient(Protocol):
         ...
 
     def run_tools(
-        self, messages: list[Message], tools: list[Tool], *, model: str, max_steps: int = 6
+        self,
+        messages: list[Message],
+        tools: list[Tool],
+        *,
+        model: str,
+        use_case: LLMCall.UseCase,
+        max_steps: int = 6,
     ) -> str:
         """Run a tool-calling loop until the model answers or max_steps is hit.
 
@@ -73,6 +87,7 @@ class LLMClient(Protocol):
             messages: Conversation so far.
             tools: Tools the current user is allowed to call.
             model: OpenRouter model id.
+            use_case: Feature the call serves, recorded on its usage row.
             max_steps: Upper bound on tool calls per turn.
 
         Returns:
@@ -145,7 +160,7 @@ class OpenRouterClient:
         self._principal = principal
         self._transport = transport
 
-    def _chat(self, payload: dict[str, Any]) -> tuple[Message, LLMCall]:
+    def _chat(self, payload: dict[str, Any], use_case: LLMCall.UseCase) -> tuple[Message, LLMCall]:
         """Send one chat completion request and record its usage.
 
         The request names LLM_FALLBACK_MODEL, unless it is empty or the requested model, so
@@ -155,6 +170,7 @@ class OpenRouterClient:
 
         Args:
             payload: Body of the request.
+            use_case: Feature the call serves.
 
         Returns:
             The message of the first choice and the saved record of the call.
@@ -190,17 +206,22 @@ class OpenRouterClient:
                 payload,
             )
         except LLMError:
-            self._record(payload, {}, started, LLMCall.Outcome.ERROR)
+            self._record(payload, {}, started, LLMCall.Outcome.ERROR, use_case)
             raise
         try:
             message: Message = response["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
-            self._record(payload, response, started, LLMCall.Outcome.ERROR)
+            self._record(payload, response, started, LLMCall.Outcome.ERROR, use_case)
             raise LLMError("OpenRouter gave no answer.") from exc
-        return message, self._record(payload, response, started, LLMCall.Outcome.OK)
+        return message, self._record(payload, response, started, LLMCall.Outcome.OK, use_case)
 
     def _record(
-        self, payload: dict[str, Any], response: dict[str, Any], started: float, outcome: str
+        self,
+        payload: dict[str, Any],
+        response: dict[str, Any],
+        started: float,
+        outcome: str,
+        use_case: LLMCall.UseCase,
     ) -> LLMCall:
         """Save the usage of one request for the tenant of the principal.
 
@@ -209,6 +230,7 @@ class OpenRouterClient:
             response: Answer of the provider, empty when the request failed.
             started: Monotonic time at which the request was sent.
             outcome: How the call ended.
+            use_case: Feature the call served.
 
         Returns:
             The saved record.
@@ -229,11 +251,19 @@ class OpenRouterClient:
                 cost_micros=int(micros),
                 latency_ms=latency_ms,
                 outcome=outcome,
+                use_case=use_case,
             )
             add_to_global_spend(call.cost_micros)
         return call
 
-    def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
+    def complete_structured(
+        self,
+        messages: list[Message],
+        schema: type[T],
+        *,
+        model: str,
+        use_case: LLMCall.UseCase,
+    ) -> T:
         """Return a response parsed and validated into the schema.
 
         Like every model call, this raises RuntimeError when the caller holds a transaction.
@@ -242,6 +272,7 @@ class OpenRouterClient:
             messages: Chat messages in OpenAI format.
             schema: Pydantic model describing the expected output.
             model: OpenRouter model id.
+            use_case: Feature the call serves, recorded on its usage row.
 
         Returns:
             A validated instance of the schema.
@@ -270,7 +301,7 @@ class OpenRouterClient:
             ]
         problems = ""
         for _ in range(2):
-            answer, record = self._chat(payload)
+            answer, record = self._chat(payload, use_case)
             content = answer.get("content")
             try:
                 return schema.model_validate_json(content or "")
@@ -291,7 +322,13 @@ class OpenRouterClient:
         raise LLMError(f"The model did not answer with a valid {schema.__name__}: {problems}")
 
     def run_tools(
-        self, messages: list[Message], tools: list[Tool], *, model: str, max_steps: int = 6
+        self,
+        messages: list[Message],
+        tools: list[Tool],
+        *,
+        model: str,
+        use_case: LLMCall.UseCase,
+        max_steps: int = 6,
     ) -> str:
         """Let the model call the given tools until it answers, within a bounded number of calls.
 
@@ -299,6 +336,7 @@ class OpenRouterClient:
             messages: Conversation so far.
             tools: Tools the model may call; any other name is refused.
             model: OpenRouter model id.
+            use_case: Feature the call serves, recorded on its usage row.
             max_steps: Upper bound on tool calls, each call of a parallel group counting.
 
         Returns:
@@ -324,7 +362,7 @@ class OpenRouterClient:
             ]
         used = 0
         while True:
-            answer, _ = self._chat({**payload, "messages": list(conversation)})
+            answer, _ = self._chat({**payload, "messages": list(conversation)}, use_case)
             calls = answer.get("tool_calls")
             if not calls:
                 return str(answer.get("content") or "")

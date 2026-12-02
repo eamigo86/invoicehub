@@ -90,7 +90,9 @@ def ask(principal: Principal, transport: FakeTransport) -> Total:
     Returns:
         The parsed answer.
     """
-    return OpenRouterClient(principal, transport).complete_structured([], Total, model=MODEL)
+    return OpenRouterClient(principal, transport).complete_structured(
+        [], Total, model=MODEL, use_case=LLMCall.UseCase.DRAFT
+    )
 
 
 def test_a_call_is_refused_without_a_request_once_the_tenant_cap_is_reached(

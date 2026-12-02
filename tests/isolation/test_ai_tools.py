@@ -356,7 +356,9 @@ def test_b_does_not_see_the_model_usage_of_a(tenants: tuple[Tenant, Tenant]) -> 
     a, b = tenants
     transport = FakeTransport(reply(content="hi"))
     with active_without_transaction(a.pk):
-        OpenRouterClient(owner_of(a), transport).run_tools([], [], model="vendor/m")
+        OpenRouterClient(owner_of(a), transport).run_tools(
+            [], [], model="vendor/m", use_case=LLMCall.UseCase.QUESTION
+        )
         assert LLMCall.objects.count() == 1
     with active_without_transaction(b.pk):
         assert not LLMCall.objects.exists()
@@ -373,7 +375,7 @@ def test_a_client_of_a_is_refused_while_b_is_current(tenants: tuple[Tenant, Tena
     transport = FakeTransport()
     client = OpenRouterClient(owner_of(a), transport)
     with active_without_transaction(b.pk), pytest.raises(PermissionDenied):
-        client.run_tools([], [], model="vendor/m")
+        client.run_tools([], [], model="vendor/m", use_case=LLMCall.UseCase.QUESTION)
     assert transport.calls == []
     for tenant in tenants:
         with tenant_context(tenant.pk):

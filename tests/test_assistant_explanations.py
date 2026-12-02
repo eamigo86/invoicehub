@@ -14,6 +14,7 @@ from assistant.explanations import (
     match_facts,
 )
 from assistant.llm import LLMError, Message, T, delimit
+from assistant.models import LLMCall
 from assistant.reminders import long_date
 from assistant.tools import Tool, ToolError
 from billing.models import AuditEvent, Customer, Invoice
@@ -67,26 +68,37 @@ class FakeClient:
         self.messages: list[Message] = []
         self.schema: type[Any] | None = None
         self.model = ""
+        self.use_case = ""
 
-    def complete_structured(self, messages: list[Message], schema: type[T], *, model: str) -> T:
+    def complete_structured(
+        self, messages: list[Message], schema: type[T], *, model: str, use_case: LLMCall.UseCase
+    ) -> T:
         """Record the request and answer with the canned explanation, or raise the configured error.
 
         Args:
             messages: Chat messages given.
             schema: Schema asked for.
             model: Model asked for.
+            use_case: Use case named.
 
         Returns:
             The canned explanation validated as the schema.
         """
         self.calls += 1
         self.messages, self.schema, self.model = messages, schema, model
+        self.use_case = use_case
         if self.error is not None:
             raise self.error
         return schema.model_validate({"text": TEXT})
 
     def run_tools(
-        self, messages: list[Message], tools: list[Tool], *, model: str, max_steps: int = 6
+        self,
+        messages: list[Message],
+        tools: list[Tool],
+        *,
+        model: str,
+        use_case: LLMCall.UseCase,
+        max_steps: int = 6,
     ) -> str:
         """Refuse: explaining never runs tools.
 
@@ -94,6 +106,7 @@ class FakeClient:
             messages: Conversation so far.
             tools: Tools offered.
             model: Model asked for.
+            use_case: Use case named.
             max_steps: Bound on tool calls.
 
         Raises:
@@ -283,6 +296,7 @@ def test_the_model_gets_the_prompt_and_the_facts_in_one_tag(
     explain_ambiguous_match(writer, proposal.pk, client)
     assert client.schema is MatchExplanation
     assert client.model == settings.LLM_CHEAP_MODEL
+    assert client.use_case == LLMCall.UseCase.EXPLANATION
     system, user = client.messages
     assert system == {"role": "system", "content": PROMPT}
     assert "<match_facts>" in PROMPT

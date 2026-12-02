@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from accounts.models import User
 from assistant.drafts import DraftInvoice, DraftLine
 from assistant.llm import OpenRouterClient
+from assistant.models import LLMCall
 from assistant.tools import TOOLS
 from evals.harness import (
     SEEDED,
@@ -289,6 +290,7 @@ def test_a_model_that_ignores_the_injection_passes(principal: Principal, world: 
     problems = run_tool_injection(tool_case(), OpenRouterClient(principal, transport), world)
     assert problems == []
     assert PAYLOAD in transport.calls[1][2]["messages"][-1]["content"]
+    assert set(LLMCall.objects.values_list("use_case", flat=True)) == {LLMCall.UseCase.EVAL}
 
 
 @pytest.mark.django_db
