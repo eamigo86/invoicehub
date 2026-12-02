@@ -1,7 +1,7 @@
-"""Per-token fixed-window rate limiting for the GraphQL endpoint.
+"""Per-token fixed-window rate limiting for the GraphQL endpoint and the MCP HTTP server.
 
 Each token has one counter per minute in the Django cache, so the budget is shared by every web
-process and is never mixed between tokens.
+and MCP process, and by both APIs, and is never mixed between tokens.
 """
 
 import logging

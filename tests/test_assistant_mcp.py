@@ -1,4 +1,4 @@
-"""The MCP server exposes the assistant tools to an API token, over stdio."""
+"""The MCP server exposes the assistant tools to an API token, over stdio and HTTP."""
 
 import json
 import os
@@ -8,14 +8,17 @@ from typing import Any
 from urllib.parse import quote
 
 import anyio
+import httpx2
 import pytest
 from django.conf import settings
 from django.core.management import CommandError, call_command
 from django.db import connection
 from mcp import Client, StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
 from mcp_types import CallToolResult, ListToolsResult
+from starlette.testclient import TestClient
 
-from assistant.mcp_server import TOKEN_ENV, build_server
+from assistant.mcp_server import TOKEN_ENV, build_server, http_app
 from assistant.tools import TOOLS
 from billing.models import AuditEvent, Customer, Invoice
 from tenancy.context import tenant_context
@@ -97,6 +100,67 @@ def call(token: str, name: str, arguments: dict[str, Any]) -> CallToolResult:
             return await client.call_tool(name, arguments)
 
     return anyio.run(main)
+
+
+ORIGIN = "http://127.0.0.1:8000"
+"""Origin of the in-process HTTP clients; a loopback host passes DNS rebinding protection."""
+
+
+def http_call(token: str, name: str, arguments: dict[str, Any]) -> CallToolResult:
+    """Call a tool of the Streamable HTTP app with a Bearer token, in process.
+
+    Args:
+        token: Plaintext token sent in the Authorization header.
+        name: Name of the tool.
+        arguments: Arguments of the call.
+
+    Returns:
+        The tool result.
+    """
+
+    async def main() -> CallToolResult:
+        """Start the app, connect over HTTP and call.
+
+        Returns:
+            The tool result.
+        """
+        app = http_app()
+        headers = {"Authorization": f"Bearer {token}"}
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), headers=headers) as http,
+            Client(streamable_http_client(f"{ORIGIN}/mcp", http_client=http)) as client,
+        ):
+            return await client.call_tool(name, arguments)
+
+    return anyio.run(main)
+
+
+def post(headers: dict[str, str]) -> httpx2.Response:
+    """Send one raw initialize request to the HTTP app.
+
+    Args:
+        headers: Extra headers of the request, such as Authorization.
+
+    Returns:
+        The HTTP response.
+    """
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    with TestClient(http_app(), base_url=ORIGIN) as client:
+        return client.post(
+            "/mcp",
+            json=initialize,
+            headers={"Accept": "application/json, text/event-stream", **headers},
+        )
 
 
 def text(result: CallToolResult) -> str:
@@ -227,3 +291,47 @@ def test_the_command_speaks_mcp_on_standard_input_and_output() -> None:
     count, result = anyio.run(main)
     assert count == len(TOOLS)
     assert json.loads(text(result))["name"] == "Acme"
+
+
+def test_http_runs_a_tool_for_the_bearer_token() -> None:
+    """Over HTTP the tool runs for the tenant of the token in the Authorization header."""
+    tenant = make_tenant()
+    with tenant_context(tenant.pk):
+        invoice = issued_invoice(owner_of(tenant), Customer.objects.create(name="Acme"))
+    result = http_call(
+        token_for(tenant, "invoices:read"), "get_invoice", {"invoice_id": str(invoice.pk)}
+    )
+    assert not result.is_error
+    assert json.loads(text(result))["id"] == str(invoice.pk)
+
+
+def test_http_shares_the_per_token_rate_limit_of_graphql(settings: Any) -> None:
+    """A token over the GraphQL limit gets 429 with Retry-After, and other tokens do not.
+
+    Args:
+        settings: Fixture that lowers the limit.
+    """
+    settings.GRAPHQL_RATE_LIMIT_PER_MINUTE = 1
+    tenant = make_tenant()
+    first, second = token_for(tenant, "invoices:read"), token_for(tenant, "invoices:read")
+    assert post({"Authorization": f"Bearer {first}"}).status_code == 200
+    limited = post({"Authorization": f"Bearer {first}"})
+    assert limited.status_code == 429
+    assert limited.json() == {"detail": "Rate limit exceeded."}
+    assert 1 <= int(limited.headers["Retry-After"]) <= 60
+    assert post({"Authorization": f"Bearer {second}"}).status_code == 200
+
+
+def test_the_command_serves_http_on_the_given_host_and_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The http transport needs no token in the environment: each request brings its own.
+
+    Args:
+        monkeypatch: Fixture that clears the environment and replaces the server.
+    """
+    served: list[tuple[str, int]] = []
+    monkeypatch.setattr("assistant.mcp_server.serve_http", lambda *a: served.append(a))
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+    call_command("mcp_server", "--transport", "http", "--host", "0.0.0.0", "--port", "8001")
+    assert served == [("0.0.0.0", 8001)]
