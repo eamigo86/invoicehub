@@ -368,6 +368,7 @@ ADMIN_MARKER_FIELDS: dict[type[TenantModel], str] = {
     TaxRate: "name",
     Product: "name",
     AuditEvent: "action",
+    LLMCall: "model",
     Invoice: "customer",
     InvoiceSeries: "prefix",
     Payment: "reference",
@@ -383,7 +384,7 @@ Every other form value comes from the admin's own change form, so the POST stays
 
 
 READ_ONLY_ADMINS: frozenset[type[TenantModel]] = frozenset(
-    {AuditEvent, Invoice, Payment, BankTransaction, MatchProposal}
+    {AuditEvent, LLMCall, Invoice, Payment, BankTransaction, MatchProposal}
 )
 """Models whose admin refuses every add, change and delete for everyone.
 
@@ -727,6 +728,7 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
         "reconciliation.services.reconciliation_summary",
         "assistant.services.budget_spent",
         "assistant.services.add_to_global_spend",
+        "assistant.services.usage_by_use_case",
     }
 )
 """Dotted names of the service functions that have isolation cases; add every new one here.
