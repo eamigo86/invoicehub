@@ -50,6 +50,16 @@ services:
       retries: 20
       start_period: 10s
 
+  # The MCP server over Streamable HTTP (RFC 0006): an ASGI app under uvicorn, in its own process
+  # because the web app is WSGI. Every request needs a Bearer API token.
+  mcp:
+    <<: *app
+    command: python manage.py mcp_server --transport http --host 0.0.0.0 --port 8000
+    environment:
+      <<: *app-env
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8011}:8000"
+
   worker:
     <<: *app
     command: celery -A config worker -l info

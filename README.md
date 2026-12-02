@@ -117,6 +117,7 @@ the ports with environment variables or a `.env` file.
 | Service | URL / port | Variable |
 | --- | --- | --- |
 | Web (admin at `/admin/`) | http://localhost:8010 | `WEB_PORT` |
+| MCP server (Streamable HTTP) | http://localhost:8011/mcp | `MCP_PORT` |
 | PostgreSQL | localhost:5442 | `POSTGRES_PORT` |
 | Redis | localhost:6390 | `REDIS_PORT` |
 | Mailpit UI | http://localhost:8025 | `MAILPIT_UI_PORT` |
@@ -147,7 +148,8 @@ to Claude Desktop's `claude_desktop_config.json` and restart it:
 }
 ```
 
-Issuing, sending and applying payments stay in the app.
+Issuing, sending and applying payments stay in the app. Remote MCP clients use the Compose
+`mcp` service at http://localhost:8011/mcp instead, with the header `Authorization: Bearer ih_...`.
 
 ### Database roles
 
