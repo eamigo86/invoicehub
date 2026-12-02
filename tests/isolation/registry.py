@@ -686,6 +686,7 @@ SERVICE_ISOLATION_CASES: frozenset[str] = frozenset(
         "billing.services.list_invoice_emails",
         "billing.services.list_reminders",
         "billing.services.save_reminder",
+        "billing.services.send_reminder",
         "billing.services.list_tax_rates",
         "billing.services.list_series",
         "billing.services.get_issuer",

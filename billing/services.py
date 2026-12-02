@@ -1518,3 +1518,55 @@ def save_reminder(principal: Principal | None, reminder: Reminder) -> Reminder:
                 principal, "reminder.updated", "reminder", stored.pk, before=before, after=after
             )
         return stored
+
+
+def send_reminder(
+    principal: Principal | None, reminder: Reminder, recipients: list[str] | None = None
+) -> InvoiceEmail:
+    """Send a stored reminder through the invoice email delivery, once.
+
+    The reminder row is locked, so a double click sends once: a reminder that already has its
+    email returns it and records nothing. A new send is refused when the invoice is no longer
+    overdue, for example because it was paid meanwhile. Otherwise send_invoice stores the
+    request with the key reminder-<id>, which keeps delivery, idempotency, the PDF attachment
+    and the task, and the event reminder.send_requested is recorded. The errors of send_invoice,
+    such as no recipient or an invalid address, propagate and roll everything back.
+
+    Args:
+        principal: Acting principal, who needs invoices:write or PermissionDenied is raised.
+        reminder: Reminder to send.
+        recipients: Addresses to send to; the emails of the customer snapshot when omitted.
+
+    Returns:
+        The delivery request of the reminder.
+
+    Raises:
+        Reminder.DoesNotExist: When the reminder is not stored for the current tenant.
+        InvalidTransition: When the invoice of the reminder is no longer overdue.
+    """
+    require_permission(principal, Permission.INVOICES_WRITE)
+    with transaction.atomic():
+        stored = Reminder.objects.select_for_update().filter(pk=reminder.pk).first()
+        if stored is None:
+            raise Reminder.DoesNotExist("reminder is not stored for the current tenant")
+        sent: InvoiceEmail | None = stored.email
+        if sent is not None:
+            return sent
+        invoice = list_overdue_invoices(principal).filter(pk=stored.invoice_id).first()
+        if invoice is None:
+            raise InvalidTransition("the invoice is no longer overdue, so no reminder is sent")
+        email = send_invoice(principal, invoice, f"reminder-{stored.pk}", recipients)
+        stored.email = email
+        stored.save(update_fields=["email"])
+        record_event(
+            principal,
+            "reminder.send_requested",
+            "reminder",
+            stored.pk,
+            after={
+                "email_id": str(email.pk),
+                "recipients": email.recipients,
+                "subject": stored.subject,
+            },
+        )
+        return email
