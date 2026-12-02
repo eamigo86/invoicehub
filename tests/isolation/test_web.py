@@ -1,23 +1,28 @@
 """The dashboard never shows a member the numbers or the name of a tenant that is not active."""
 
 import json
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
+from django.utils import timezone
 
 from accounts.models import User
 from assistant.llm import OpenRouterClient
 from assistant.models import LLMCall
 from billing.models import (
+    AuditEvent,
     Customer,
     Invoice,
     InvoiceEmail,
     InvoiceSeries,
     Payment,
     Product,
+    Reminder,
     TaxRate,
 )
 from billing.services import DraftLine, save_draft, send_invoice
@@ -35,7 +40,7 @@ from tenancy.permissions import TOKEN_SCOPES, Permission, Principal
 from tenancy.tokens import issue_token
 from tests.test_assistant_llm import FakeTransport, call, reply, tool_result, usage_reply
 from tests.test_payments import issued_invoice
-from tests.test_reconciliation_apply import propose
+from tests.test_reconciliation_apply import due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
 from tests.test_reconciliation_models import make_account
 from tests.test_web_invoice_editor import line, payload
@@ -3100,3 +3105,147 @@ def test_an_api_token_does_not_open_the_ask_page(world: World, asker: FakeTransp
         assert response.status_code == 302
         assert response.headers["Location"].startswith("/accounts/login/")
     assert asker.calls == []
+
+
+REMINDER_FORM = {"subject": "Hi", "body": "Pay", "recipients": "x@a.test"}
+
+
+@pytest.fixture
+def overdue_b(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[Invoice, Reminder]:
+    """Give B an overdue invoice with a draft reminder, and move the service clock ahead.
+
+    Args:
+        world: Two-tenant world.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The invoice and the draft reminder of B.
+    """
+    bob = User.objects.get(username="bob")
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission), user_id=bob.pk)
+        customer = Customer.objects.create(name="Secret Client", emails=["secret@b.test"])
+        invoice = due_invoice(owner, customer, B_CENTS, 3)
+        reminder = Reminder.objects.create(
+            invoice=invoice, tone="firm", subject="Secret subject", body="Secret body"
+        )
+    ahead = timezone.now() + timedelta(days=10)
+    monkeypatch.setattr("billing.services.timezone.now", lambda: ahead)
+    return invoice, reminder
+
+
+def reminder_state(world: World) -> tuple[int, int, int, int, int]:
+    """Count what a reminder flow could create or change, so a test can compare before and after.
+
+    Args:
+        world: Two-tenant world.
+
+    Returns:
+        The reminders, the unsent reminders, the delivery requests and the audit events of B,
+        and the model usage rows of both tenants.
+    """
+    calls = 0
+    for tenant in (world.a, world.b):
+        with tenant_context(tenant.pk):
+            calls += LLMCall.objects.count()
+    with tenant_context(world.b.pk):
+        return (
+            Reminder.objects.count(),
+            Reminder.objects.filter(email=None).count(),
+            InvoiceEmail.objects.count(),
+            AuditEvent.objects.count(),
+            calls,
+        )
+
+
+def test_a_member_of_a_cannot_draft_a_reminder_for_an_invoice_of_b(
+    world: World, model: FakeTransport, overdue_b: tuple[Invoice, Reminder]
+) -> None:
+    """Even an overdue invoice of B is absent for ann: no page, no model call, no draft.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+        overdue_b: Overdue invoice and reminder of B.
+    """
+    invoice, _ = overdue_b
+    before = reminder_state(world)
+    url = f"/ai/reminders/new/{invoice.pk}/"
+    for response in (world.client.get(url), world.client.post(url)):
+        assert response.status_code == 404
+        assert "Secret" not in response.content.decode()
+    assert model.calls == []
+    assert reminder_state(world) == before
+
+
+def test_a_member_of_a_cannot_open_or_send_a_reminder_of_b(
+    world: World, enqueued_email: MagicMock, overdue_b: tuple[Invoice, Reminder]
+) -> None:
+    """The review page is absent, a post changes nothing, and nothing is sent or enqueued.
+
+    Args:
+        world: Two-tenant world.
+        enqueued_email: Mock standing in for the email task delay.
+        overdue_b: Overdue invoice and reminder of B.
+    """
+    _, reminder = overdue_b
+    before = reminder_state(world)
+    url = f"/ai/reminders/{reminder.pk}/"
+    for response in (world.client.get(url), world.client.post(url, REMINDER_FORM)):
+        assert response.status_code == 404
+        assert "Secret" not in response.content.decode()
+    assert reminder_state(world) == before
+    with tenant_context(world.b.pk):
+        stored = Reminder.objects.get(pk=reminder.pk)
+    assert (stored.subject, stored.body, stored.email) == ("Secret subject", "Secret body", None)
+    enqueued_email.assert_not_called()
+
+
+def test_a_tampered_session_tenant_reaches_no_reminder_page(
+    world: World, model: FakeTransport, overdue_b: tuple[Invoice, Reminder]
+) -> None:
+    """With B in the session, both pages send ann to the picker and nothing happens.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+        overdue_b: Overdue invoice and reminder of B.
+    """
+    invoice, reminder = overdue_b
+    session = world.client.session
+    session["tenant_id"] = str(world.b.pk)
+    session.save()
+    before = reminder_state(world)
+    for url in (f"/ai/reminders/new/{invoice.pk}/", f"/ai/reminders/{reminder.pk}/"):
+        for response in (world.client.get(url), world.client.post(url, REMINDER_FORM)):
+            assert response.status_code == 302
+            assert response.headers["Location"].startswith("/tenants/?next=")
+    assert model.calls == []
+    assert reminder_state(world) == before
+
+
+def test_an_api_token_does_not_open_the_reminder_pages(
+    world: World, model: FakeTransport, overdue_b: tuple[Invoice, Reminder]
+) -> None:
+    """A token of B sent to the reminder routes is not a session.
+
+    Args:
+        world: Two-tenant world.
+        model: Transport behind the model client.
+        overdue_b: Overdue invoice and reminder of B.
+    """
+    invoice, reminder = overdue_b
+    with tenant_context(world.b.pk):
+        owner = Principal(world.b.pk, frozenset(Permission))
+        _, raw = issue_token(owner, "web", [Permission.INVOICES_WRITE])
+    headers = {"Authorization": f"Bearer {raw}"}
+    before = reminder_state(world)
+    for url in (f"/ai/reminders/new/{invoice.pk}/", f"/ai/reminders/{reminder.pk}/"):
+        for response in (
+            Client().get(url, headers=headers),
+            Client().post(url, REMINDER_FORM, headers=headers),
+        ):
+            assert response.status_code == 302
+            assert response.headers["Location"].startswith("/accounts/login/")
+    assert model.calls == []
+    assert reminder_state(world) == before

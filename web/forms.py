@@ -579,14 +579,9 @@ def silence(*checked: forms.Form) -> None:
         form._errors = ErrorDict()  # type: ignore[attr-defined]
 
 
-class SendForm(forms.Form):
-    """Ask for the addresses an invoice is emailed to, with the key that makes a send happen once.
+class RecipientsForm(forms.Form):
+    """Ask for the addresses an email goes to, typed as one text."""
 
-    The key is rendered fresh with every page, so a double submit repeats it and the service
-    sends once.
-    """
-
-    key = forms.CharField(max_length=100)
     recipients = forms.CharField(label="Recipients")
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -618,6 +613,25 @@ class SendForm(forms.Form):
             except ValidationError:
                 raise ValidationError(f"{address} is not a valid email address.") from None
         return addresses
+
+
+class SendForm(RecipientsForm):
+    """Ask for the addresses an invoice is emailed to, with the key that makes a send happen once.
+
+    The key is rendered fresh with every page, so a double submit repeats it and the service
+    sends once.
+    """
+
+    key = forms.CharField(max_length=100)
+
+
+class ReminderForm(RecipientsForm):
+    """Review the text of a payment reminder and the addresses it is sent to."""
+
+    subject = forms.CharField(max_length=200, widget=forms.TextInput(attrs={"class": CONTROL}))
+    body = forms.CharField(
+        max_length=5000, widget=forms.Textarea(attrs={"rows": 12, "class": CONTROL})
+    )
 
 
 class PaymentForm(forms.Form):

@@ -3,15 +3,17 @@
 They only call the services.
 """
 
+import uuid
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
@@ -20,14 +22,23 @@ from pydantic import ValidationError
 from assistant.drafts import DraftInvoice, draft_from_text
 from assistant.llm import BudgetExceeded, LLMError, OpenRouterClient
 from assistant.questions import answer_question, citations
+from assistant.reminders import draft_reminder
 from assistant.services import budget_spent
 from assistant.tools import ToolError, call_tool
-from billing.models import Customer
-from billing.services import list_customers, list_invoices
+from billing.models import Customer, Reminder
+from billing.services import (
+    InvalidTransition,
+    list_customers,
+    list_invoices,
+    list_overdue_invoices,
+    list_reminders,
+    save_reminder,
+    send_reminder,
+)
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
 from web.editor import _go
-from web.forms import AiAskForm, AiConfirmForm, AiDraftForm
+from web.forms import AiAskForm, AiConfirmForm, AiDraftForm, ReminderForm
 from web.views import _is_htmx, _writer, tenant_required
 
 NOT_SET_UP = "AI drafting is not set up. Ask an administrator to configure OPENROUTER_API_KEY."
@@ -42,6 +53,15 @@ ASK_BUDGET_SPENT = (
     "everything else works as usual."
 )
 ASK_FAILED = "The assistant could not answer this question. Try again, or ask it another way."
+REMINDER_NOT_SET_UP = (
+    "AI reminders are not set up. Ask an administrator to configure OPENROUTER_API_KEY."
+)
+REMINDER_BUDGET_SPENT = (
+    "This month's AI budget is spent. AI reminders are back next month; "
+    "everything else works as usual."
+)
+REMINDER_FAILED = "The assistant could not draft this reminder. Try again in a moment."
+NOT_OVERDUE = "Only an overdue invoice can get a reminder."
 
 
 def _render(request: HttpRequest, status: int = 200, **context: Any) -> HttpResponse:
@@ -323,3 +343,140 @@ def ai_ask(request: HttpRequest) -> HttpResponse:
     with transaction.atomic():
         parts = _linked(principal, answer)
     return _ask(request, form=AiAskForm(), question=question, parts=parts)
+
+
+def _reminder_new(request: HttpRequest, status: int = 200, **context: Any) -> HttpResponse:
+    """Render the page that drafts a reminder, as a fragment for HTMX or as a page otherwise.
+
+    Args:
+        request: Current request.
+        status: HTTP status of the response.
+        **context: Template context: the invoice, its balance, a notice or an error.
+
+    Returns:
+        The response.
+    """
+    template = "web/_ai_reminder_new.html" if _is_htmx(request) else "web/ai_reminder_new.html"
+    return render(request, template, context, status=status)
+
+
+@transaction.non_atomic_requests
+@tenant_required
+@require_http_methods(["GET", "POST"])
+def ai_reminder_new(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Ask the assistant to draft a payment reminder for an overdue invoice.
+
+    The view opts out of the request transaction because the model client keeps its usage
+    rows in transactions of its own and refuses to run inside another. Every read of tenant
+    data therefore opens an explicit atomic block here. Nothing is sent: the draft is stored
+    and the user reviews it on the next page.
+
+    Args:
+        request: Current request of a member who may write invoices.
+        pk: Primary key of the invoice to chase.
+
+    Returns:
+        The page, a redirect to the review of the new draft, or the page again with a notice or
+        an error.
+    """
+    principal = _writer(request)
+    with transaction.atomic():
+        rows = list_overdue_invoices(principal).select_related("customer")
+        overdue = rows.filter(pk=pk).first()
+        invoice = overdue or get_object_or_404(
+            list_invoices(principal).select_related("customer"), pk=pk
+        )
+        spent = budget_spent()
+    context: dict[str, Any] = {"invoice": invoice, "overdue": overdue}
+    if overdue is None:
+        status = 200 if request.method == "GET" else 422
+        return _reminder_new(request, status, notice=NOT_OVERDUE, **context)
+    if not settings.OPENROUTER_API_KEY:
+        return _reminder_new(request, notice=REMINDER_NOT_SET_UP, **context)
+    if spent:
+        return _reminder_new(request, notice=REMINDER_BUDGET_SPENT, **context)
+    if request.method == "GET":
+        return _reminder_new(request, **context)
+    try:
+        result = draft_reminder(principal, pk, OpenRouterClient(principal))
+    except BudgetExceeded:
+        return _reminder_new(request, notice=REMINDER_BUDGET_SPENT, **context)
+    except ToolError as exc:
+        return _reminder_new(request, 422, error=str(exc), **context)
+    except LLMError:
+        return _reminder_new(request, 422, error=REMINDER_FAILED, **context)
+    return _go(request, reverse("web:ai_reminder", args=[result["id"]]))
+
+
+def _reminder(
+    request: HttpRequest, reminder: Reminder, form: ReminderForm | None = None, status: int = 200
+) -> HttpResponse:
+    """Render the review page of a reminder, as a fragment for HTMX or as a page otherwise.
+
+    Args:
+        request: Current request.
+        reminder: Reminder with its invoice and email loaded.
+        form: Form to show for a draft, for example one with errors; a fresh one by default.
+        status: HTTP status of the response.
+
+    Returns:
+        The response.
+    """
+    emails = (reminder.invoice.customer_details or {}).get("emails", [])
+    if reminder.email_id is None and form is None:
+        form = ReminderForm(
+            initial={
+                "subject": reminder.subject,
+                "body": reminder.body,
+                "recipients": ", ".join(emails),
+            }
+        )
+    context = {"reminder": reminder, "invoice": reminder.invoice, "form": form}
+    template = "web/_ai_reminder.html" if _is_htmx(request) else "web/ai_reminder.html"
+    return render(request, template, context, status=status)
+
+
+@tenant_required
+@require_http_methods(["GET", "POST"])
+def ai_reminder(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Review a reminder, edit its text and send it with an explicit click.
+
+    A draft shows a form; a valid post saves the text and sends the email in one transaction,
+    so a refused send leaves the draft as it was. A reminder that was already sent is shown
+    read-only, and a post to it sends nothing again.
+
+    Args:
+        request: Current request of a member who may write invoices.
+        pk: Primary key of the reminder.
+
+    Returns:
+        The page, a redirect to the invoice once the email is queued, or the page again with
+        the errors.
+    """
+    principal = _writer(request)
+    reminder = get_object_or_404(
+        list_reminders(principal).select_related("invoice", "email"), pk=pk
+    )
+    invoice_page = reverse("web:invoice_detail", args=[reminder.invoice_id])
+    if request.method == "GET":
+        return _reminder(request, reminder)
+    if reminder.email_id is not None:
+        messages.info(request, "That reminder was already sent, so nothing was sent again.")
+        return _go(request, invoice_page)
+    form = ReminderForm(request.POST)
+    if not form.is_valid():
+        return _reminder(request, reminder, form, 422)
+    data = form.cleaned_data
+    reminder.subject, reminder.body = data["subject"], data["body"]
+    try:
+        with transaction.atomic():
+            save_reminder(principal, reminder)
+            send_reminder(principal, reminder, data["recipients"])
+    except InvalidTransition as exc:
+        form.add_error(None, f"The reminder could not be sent: {exc}.")
+    except DjangoValidationError as exc:
+        form.add_error(None, f"The reminder could not be sent: {' '.join(exc.messages)}")
+    else:
+        messages.success(request, "The reminder was queued.")
+        return _go(request, invoice_page)
+    return _reminder(request, reminder, form, 422)
