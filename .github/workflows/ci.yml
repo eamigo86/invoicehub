@@ -15,7 +15,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:17
@@ -65,7 +65,8 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy .
       - run: uv run python manage.py makemigrations --check
-      - run: uv run pytest --cov
+      # The isolation tests run once, in their own gate below.
+      - run: uv run pytest --cov -m "not isolation"
       - name: Tenant isolation suite
         run: uv run pytest -m isolation
       - name: Schema contract against the base
