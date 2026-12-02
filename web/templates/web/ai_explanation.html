@@ -1,0 +1,6 @@
+{% extends "web/base.html" %}
+{% block title %}Why is this match ambiguous?{% endblock title %}
+{% block content %}
+    {% include "web/_ai_explanation.html" %}
+    <p class="mt-6 text-sm"><a href="{% url 'web:review_proposal' proposal.pk %}" class="rounded-md text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-600">&larr; Back to the match proposal</a></p>
+{% endblock content %}

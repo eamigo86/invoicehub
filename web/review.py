@@ -26,6 +26,7 @@ from reconciliation.services import (
     undo_proposal,
 )
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
+from web.ai import explain_notice
 from web.editor import _go
 from web.forms import ReassignForm
 from web.views import _is_htmx, tenant_required
@@ -144,12 +145,14 @@ def review_proposal(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
     )
     first = next(iter(proposal.transactions.all()), None)
     can_act = all(has_permission(principal, one) for one in DECIDE)
+    ambiguous = proposal.engine_status == MatchProposal.EngineStatus.AMBIGUOUS
     context = {
         "proposal": proposal,
         "parts": _parts(proposal),
         "currency": first.bank_account.currency if first else "",
         "can_act": can_act,
         "can_undo": can_act and proposal.state in UNDOABLE,
+        "explain_notice": explain_notice() if ambiguous else "",
     }
     return render(request, "web/review_proposal.html", context)
 

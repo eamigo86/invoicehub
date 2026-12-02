@@ -3249,3 +3249,36 @@ def test_an_api_token_does_not_open_the_reminder_pages(
             assert response.headers["Location"].startswith("/accounts/login/")
     assert model.calls == []
     assert reminder_state(world) == before
+
+
+def test_a_member_of_a_cannot_explain_a_match_of_b(
+    world: World, review: Review, asker: FakeTransport
+) -> None:
+    """B's ambiguous proposal is absent for ann: a 404, no model call, no audit event.
+
+    Her own ambiguous proposal is explained first, so the 404 comes from the tenant scoping and
+    not from a missing route or a missing key.
+
+    Args:
+        world: Two-tenant world.
+        review: Proposals of both tenants.
+        asker: Transport behind the model client.
+    """
+    for label, tenant in (("a", world.a), ("b", world.b)):
+        with tenant_context(tenant.pk):
+            MatchProposal.objects.filter(pk=review.proposals[label]).update(
+                engine_status="ambiguous"
+            )
+    asker.responses.append(usage_reply(json.dumps({"text": "Check it."}), cost="0.000123"))
+    own = world.client.post(f"{REVIEW}{review.proposals['a']}/explain/", headers=HTMX)
+    assert own.status_code == 200
+    assert len(asker.calls) == 1
+    before = review.snapshot()
+    url = f"{REVIEW}{review.proposals['b']}/explain/"
+    for response in (world.client.post(url), world.client.post(url, headers=HTMX)):
+        assert response.status_code == 404
+        assert "Secret" not in response.content.decode()
+    assert len(asker.calls) == 1
+    assert review.snapshot() == before
+    with tenant_context(world.b.pk):
+        assert not AuditEvent.objects.filter(action="reconciliation.proposal_explained").exists()

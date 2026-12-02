@@ -43,6 +43,7 @@ urlpatterns = [
     path("bank/review/<uuid:pk>/reject/", review.review_reject, name="review_reject"),
     path("bank/review/<uuid:pk>/reassign/", review.review_reassign, name="review_reassign"),
     path("bank/review/<uuid:pk>/undo/", review.review_undo, name="review_undo"),
+    path("bank/review/<uuid:pk>/explain/", ai.ai_explain_match, name="ai_explain_match"),
     path("bank/runs/", bank.bank_runs, name="bank_runs"),
     path("bank/runs/start/", bank.bank_run_start, name="bank_run_start"),
     path("bank/runs/<uuid:pk>/", bank.bank_run, name="bank_run"),

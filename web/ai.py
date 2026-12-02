@@ -20,6 +20,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from pydantic import ValidationError
 
 from assistant.drafts import DraftInvoice, draft_from_text
+from assistant.explanations import explain_ambiguous_match
 from assistant.llm import BudgetExceeded, LLMError, OpenRouterClient
 from assistant.questions import answer_question, citations
 from assistant.reminders import draft_reminder
@@ -35,6 +36,7 @@ from billing.services import (
     save_reminder,
     send_reminder,
 )
+from reconciliation.services import list_match_proposals
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal, has_permission, request_principal
 from web.editor import _go
@@ -62,6 +64,14 @@ REMINDER_BUDGET_SPENT = (
 )
 REMINDER_FAILED = "The assistant could not draft this reminder. Try again in a moment."
 NOT_OVERDUE = "Only an overdue invoice can get a reminder."
+EXPLAIN_NOT_SET_UP = (
+    "AI explanations are not set up. Ask an administrator to configure OPENROUTER_API_KEY."
+)
+EXPLAIN_BUDGET_SPENT = (
+    "This month's AI budget is spent. AI explanations are back next month; "
+    "everything else works as usual."
+)
+EXPLAIN_FAILED = "The assistant could not explain this match. Try again in a moment."
 
 
 def _render(request: HttpRequest, status: int = 200, **context: Any) -> HttpResponse:
@@ -480,3 +490,60 @@ def ai_reminder(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         messages.success(request, "The reminder was queued.")
         return _go(request, invoice_page)
     return _reminder(request, reminder, form, 422)
+
+
+def explain_notice() -> str:
+    """Say why the assistant cannot explain a match right now, if it cannot.
+
+    The caller must hold a transaction, because the budget is read from tenant data.
+
+    Returns:
+        A notice to show instead of the button, or an empty string when the assistant is
+        available.
+    """
+    if not settings.OPENROUTER_API_KEY:
+        return EXPLAIN_NOT_SET_UP
+    return EXPLAIN_BUDGET_SPENT if budget_spent() else ""
+
+
+@transaction.non_atomic_requests
+@tenant_required
+@require_POST
+def ai_explain_match(request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+    """Ask the assistant why the engine marked a match as ambiguous, and show the answer.
+
+    The view opts out of the request transaction because the model client keeps its usage
+    rows in transactions of its own and refuses to run inside another. Every read of tenant
+    data therefore opens an explicit atomic block here, and the template only uses fields that
+    were loaded in it. The explanation is read-only: applying the match stays a separate click.
+
+    Args:
+        request: Current request of a member who may read invoices.
+        pk: Primary key of the match proposal.
+
+    Returns:
+        The explanation section as a fragment for HTMX or as a page otherwise, with a notice
+        when the assistant is unavailable and status 422 for a match that cannot be explained or
+        a failed model call.
+    """
+    principal = _reader(request)
+    with transaction.atomic():
+        proposal = get_object_or_404(list_match_proposals(principal), pk=pk)
+        notice = explain_notice()
+    template = "web/_ai_explanation.html" if _is_htmx(request) else "web/ai_explanation.html"
+    context: dict[str, Any] = {"proposal": proposal, "notice": notice}
+    status = 200
+    if not notice:
+        try:
+            context["explanation"] = explain_ambiguous_match(
+                principal, pk, OpenRouterClient(principal)
+            )
+        except BudgetExceeded:
+            context["notice"] = EXPLAIN_BUDGET_SPENT
+        except ToolError as exc:
+            context["error"] = str(exc)
+            status = 422
+        except LLMError:
+            context["error"] = EXPLAIN_FAILED
+            status = 422
+    return render(request, template, context, status=status)
