@@ -11,6 +11,7 @@ from django.utils import timezone
 from assistant.explanations import explain_ambiguous_match
 from assistant.llm import OpenRouterClient
 from assistant.models import LLMCall
+from assistant.suggestions import suggest_for_line
 from assistant.tools import ToolError, call_tool
 from billing.models import AuditEvent, Customer, Invoice, Product, Reminder, TaxRate
 from billing.services import DraftLine, save_draft
@@ -20,6 +21,7 @@ from tenancy.permissions import Permission, Principal
 from tests.conftest import active_without_transaction
 from tests.test_assistant_explanations import FakeClient, ambiguous
 from tests.test_assistant_llm import FakeTransport, reply
+from tests.test_assistant_suggestions import FakeClient as SuggestionClient
 from tests.test_payments import issued_invoice, make_tenant, pay
 from tests.test_reconciliation_apply import due_invoice, propose
 from tests.test_reconciliation_engine import make_tx
@@ -243,6 +245,35 @@ def test_b_cannot_use_the_tax_rate_or_product_of_a(tenants: tuple[Tenant, Tenant
                 )
         assert Invoice.objects.get().pk == draft.pk
         assert draft.lines.count() == 1
+
+
+def test_b_is_never_suggested_the_product_or_rate_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, a model answering A's ids gets nothing and B's catalogue never names A's rows.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        a_rate = TaxRate.objects.create(name="Alpha levy", rate_bp=2000)
+        a_product = Product.objects.create(name="Alpha gizmo", unit_price=100)
+    with tenant_context(b.pk):
+        b_rate = TaxRate.objects.create(name="Beta levy", rate_bp=500)
+        b_product = Product.objects.create(name="Beta gizmo", unit_price=100)
+    with active_without_transaction(b.pk):
+        foreign = SuggestionClient({"product_id": a_product.pk, "tax_rate_ids": [a_rate.pk]})
+        assert suggest_for_line(owner_of(b), "a gizmo", foreign) is None
+        sent = foreign.messages[1]["content"]
+        assert "Alpha" not in sent and "Beta gizmo" in sent and "Beta levy" in sent
+        mixed = SuggestionClient(
+            {"product_id": a_product.pk, "tax_rate_ids": [a_rate.pk, b_rate.pk]}
+        )
+        result = suggest_for_line(owner_of(b), "a gizmo", mixed)
+        assert result is not None and result.product is None
+        assert result.tax_rates == (b_rate,)
+        own = SuggestionClient({"product_id": b_product.pk})
+        result = suggest_for_line(owner_of(b), "a gizmo", own)
+        assert result is not None and result.product == b_product
 
 
 def test_b_cannot_draft_a_reminder_for_an_invoice_of_a(
