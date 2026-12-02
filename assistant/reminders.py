@@ -45,7 +45,7 @@ class ReminderDraft(BaseModel):
     body: str = Field(min_length=1, max_length=5000)
 
 
-def _long_date(day: date) -> str:
+def long_date(day: date) -> str:
     """Write a date like November 4, 2026.
 
     Args:
@@ -94,8 +94,8 @@ def reminder_facts(principal: Principal, invoice_id: uuid.UUID) -> dict[str, Any
         "total": format_money(invoice.total, invoice.currency),
         # The annotations are added by the service and are not typed on Invoice.
         "balance_due": format_money(int(invoice.due), invoice.currency),  # type: ignore[attr-defined]
-        "issue_date": _long_date(invoice.issue_date),
-        "due_date": _long_date(invoice.due_date),
+        "issue_date": long_date(invoice.issue_date),
+        "due_date": long_date(invoice.due_date),
         "days_overdue": int(invoice.days_overdue),  # type: ignore[attr-defined]
         "paid_on_time": history.paid - history.paid_late if history else 0,
         "paid_late": history.paid_late if history else 0,

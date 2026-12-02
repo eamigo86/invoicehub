@@ -8,6 +8,7 @@ import pytest
 from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 
+from assistant.explanations import explain_ambiguous_match
 from assistant.llm import OpenRouterClient
 from assistant.models import LLMCall
 from assistant.tools import ToolError, call_tool
@@ -17,6 +18,7 @@ from tenancy.context import tenant_context
 from tenancy.models import Tenant
 from tenancy.permissions import Permission, Principal
 from tests.conftest import active_without_transaction
+from tests.test_assistant_explanations import FakeClient, ambiguous
 from tests.test_assistant_llm import FakeTransport, reply
 from tests.test_payments import issued_invoice, make_tenant, pay
 from tests.test_reconciliation_apply import due_invoice, propose
@@ -345,3 +347,30 @@ def test_a_client_of_a_is_refused_while_b_is_current(tenants: tuple[Tenant, Tena
     for tenant in tenants:
         with tenant_context(tenant.pk):
             assert not LLMCall.objects.exists()
+
+
+def test_b_cannot_have_the_assistant_explain_a_match_of_a(tenants: tuple[Tenant, Tenant]) -> None:
+    """Under B, A's ambiguous proposal is not found: no model call and no audit event.
+
+    Args:
+        tenants: Tenants A and B.
+    """
+    a, b = tenants
+    with tenant_context(a.pk):
+        invoice = due_invoice(owner_of(a), Customer.objects.create(name="Acme"), 1000, 3)
+        tx = make_tx(make_account(), 1000)
+        proposal = ambiguous([tx], [invoice])
+    client = FakeClient()
+    with (
+        active_without_transaction(b.pk),
+        pytest.raises(ToolError, match="Only an ambiguous match can be explained."),
+    ):
+        explain_ambiguous_match(owner_of(b), proposal.pk, client)
+    assert client.calls == 0
+    with tenant_context(a.pk):
+        assert explain_ambiguous_match(owner_of(a), proposal.pk, FakeClient())
+    for tenant in tenants:
+        with tenant_context(tenant.pk):
+            expected = int(tenant == a)
+            events = AuditEvent.objects.filter(action="reconciliation.proposal_explained")
+            assert events.count() == expected
