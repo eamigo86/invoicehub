@@ -93,6 +93,9 @@ docker compose exec web python manage.py createsuperuser
 Then sign in at http://localhost:8010/accounts/login/. Email verification is mandatory; the
 verification email lands in Mailpit at http://localhost:8025.
 
+With `make`, `make up` starts the stack, `make stop` stops it and `make help` lists every
+shortcut (logs, shells, migrations, tests and checks) with what it does.
+
 ## Details
 
 ### Signing in and choosing a company
